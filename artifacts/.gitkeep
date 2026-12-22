@@ -1,0 +1,2 @@
+# Placez vit_base_best.pt, resnet50_best.pt et human_brain.glb dans ce dossier.
+# Les artefacts BRISC 2025 sont téléchargés via scripts/download_artifacts.py.

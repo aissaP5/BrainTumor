@@ -1,0 +1,35 @@
+# Secrets & local environment (NEVER commit .env)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Node & Frontend build
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Large PyTorch checkpoints & temporary Drive staging (download via Drive / scripts)
+artifacts/*.pt
+artifacts/*.pth
+artifacts/*.ckpt
+artifacts/*.tmp
+artifacts/_brisc_drive/
+artifacts/brisc_meta/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

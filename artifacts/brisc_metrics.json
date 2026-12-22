@@ -1,0 +1,37 @@
+{
+  "dataset": "briscdataset/brisc2025",
+  "audit": {
+    "phash_threshold": 6,
+    "cls_raw": 6000,
+    "cls_clean": 5950,
+    "seg_raw": 4793,
+    "seg_clean": 4753,
+    "cross_split_groups_in_raw_cls": 414
+  },
+  "plane_resnet50_2phase": {
+    "model": "resnet50",
+    "params_m": 23.514,
+    "best_epoch": 2,
+    "warmup_epochs": 3,
+    "val_macro_f1": 1.0,
+    "test_accuracy": 0.9879,
+    "test_balanced_acc": 0.9878,
+    "test_macro_f1": 0.9878,
+    "test_roc_auc_ovr": 0.99869,
+    "aspect_vertical_accuracy": 0.9879,
+    "aspect_vertical_f1": 0.991,
+    "aspect_vertical_auc": 0.99852,
+    "train_minutes": 7.83,
+    "latency_ms_per_img": 12.16
+  },
+  "tumor_unet_2phase": {
+    "arch": "smp.Unet",
+    "encoder": "resnet34",
+    "best_epoch": 19,
+    "warmup_epochs": 3,
+    "val_dice": 0.8415,
+    "test_dice": 0.8628,
+    "test_iou": 0.7857,
+    "train_minutes": 19.88
+  }
+}

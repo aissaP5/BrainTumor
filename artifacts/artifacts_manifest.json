@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "note": "Manifeste centralisé des artefacts locaux. Ne jamais inventer d'URL ni de SHA-256.",
+  "artifacts": {
+    "vit_base_best.pt": {
+      "role": "diagnostic_classifier",
+      "architecture": "vit_base_patch16_224 (4 classes, pretrained=False)",
+      "required": true,
+      "source_url": null,
+      "expected_size_bytes": 343266883,
+      "expected_sha256": "ac49e178883c318927db3329ce21c1107fb5754b0402f0bd7d05451c2b945721",
+      "sha256_verified_locally": true
+    },
+    "resnet50_best.pt": {
+      "role": "diagnostic_classifier",
+      "architecture": "resnet50 (4 classes, pretrained=False)",
+      "required": true,
+      "source_url": null,
+      "expected_size_bytes": 94387363,
+      "expected_sha256": "486098ffd1305cc32305793800c024a4dbeee70243c863dab5578677d3b316b1",
+      "sha256_verified_locally": true
+    },
+    "plane_resnet50_best.pt": {
+      "role": "brisc_plane_classifier",
+      "architecture": "resnet50 (3 classes: axial/coronal/sagittal, pretrained=False)",
+      "required": false,
+      "source_url": "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd",
+      "expected_size_bytes": 94381511,
+      "expected_sha256": "f8893c553459a3a1425e9ef4b983131f110d9d0dffcc6448de3bf93d21338dd0",
+      "sha256_verified_locally": true,
+      "status_note": "Téléchargé depuis Google Drive et validé localement (weights_only=True)."
+    },
+    "tumor_unet_best.pt": {
+      "role": "brisc_tumor_segmentation",
+      "architecture": "U-Net encoder resnet34 (1 classe binaire, encoder_weights=None)",
+      "required": false,
+      "source_url": "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd",
+      "expected_size_bytes": 97921907,
+      "expected_sha256": "64b5e61e3a6714d6da95eecb2ef105f4eedef5fbd2d2dffc11c894d89683e5a7",
+      "sha256_verified_locally": true,
+      "status_note": "Téléchargé depuis Google Drive et validé localement (weights_only=True)."
+    },
+    "brisc_metrics.json": {
+      "role": "brisc_metrics",
+      "required": false,
+      "source_url": "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd",
+      "expected_size_bytes": 886,
+      "expected_sha256": "c61497bea0b260972f50058ea419aa24ff43680c45575dc12b10216264901d50",
+      "sha256_verified_locally": true,
+      "status_note": "Téléchargé depuis Google Drive et validé localement (weights_only=True)."
+    },
+    "human_brain.glb": {
+      "role": "anatomy_mesh_3d",
+      "required": false,
+      "source_url": null,
+      "expected_size_bytes": 8896400,
+      "expected_sha256": "928c5571ed8f5e4d5b244a06df8b89aa19f69c7be24f471f5ac3c256b28033b7",
+      "sha256_verified_locally": true
+    }
+  }
+}
