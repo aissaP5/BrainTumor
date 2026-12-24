@@ -1,4 +1,4 @@
-"""Tests de cohérence anatomique 3D, limites unifiées et service LLM (repli local)."""
+"""Tests de cohérence anatomique 3D, limites unifiées et service LLM (suite unifiée)."""
 
 from __future__ import annotations
 
@@ -31,19 +31,14 @@ def _is_inside_ellipsoid(point: list[float], node: str, margin: float, eps: floa
 
 def _spatial(
     tumor_class: str = "glioma",
-    resnet_class: str | None = None,
     plane: str = "axial",
     loc_source: str = "unet_0.50",
 ) -> SpatialJSON:
-    rc = resnet_class or tumor_class
-    is_tumor = tumor_class != "notumor" or rc != "notumor"
+    is_tumor = tumor_class != "notumor"
     plane_avail = plane != "unknown"
     return SpatialJSON(
         tumor_class=tumor_class,  # type: ignore[arg-type]
         vit_confidence=0.92,
-        resnet_class=rc,  # type: ignore[arg-type]
-        resnet_confidence=0.88,
-        models_agree=(tumor_class == rc),
         plane=plane,  # type: ignore[arg-type]
         plane_available=plane_avail,
         plane_confidence=0.95 if plane_avail else 0.0,
@@ -51,15 +46,7 @@ def _spatial(
         p_vertical=None if not plane_avail else (0.1 if plane == "axial" else 0.9),
         crop_aspect_ratio_hw=1.0,
         tumor_detected_in_mask=(loc_source != "none" and is_tumor),
-        localization_trigger=(
-            "both_tumor"
-            if tumor_class != "notumor" and rc != "notumor"
-            else "vit_only"
-            if tumor_class != "notumor"
-            else "resnet_only"
-            if rc != "notumor"
-            else "none"
-        ),
+        localization_trigger="tumor_predicted" if is_tumor else "none",
         localization_reliable=(loc_source in ("unet_0.50", "unet_0.20")),
         centroid_xy_norm=[0.30, 0.35] if loc_source != "none" else None,
         bbox_xyxy_norm=[0.20, 0.25, 0.40, 0.45] if loc_source != "none" else None,
@@ -114,7 +101,6 @@ def test_deterministic_geometry_overrides_wild_llm_draft() -> None:
     assert out.target_mesh_node == det.target_mesh_node
     assert out.position_3d_meters == det.position_3d_meters
     assert out.radius_meters == det.radius_meters
-    # Chaque structure voisine doit respecter les bornes de SON propre nœud GLB
     st = out.nearby_structures[0]
     assert _is_inside_ellipsoid(st.anchor_3d_meters, st.mesh_node, ELLIPSOID_MARGIN_ANCHOR)
 
@@ -134,7 +120,7 @@ def test_hemisphere_node_consistency() -> None:
     )
 
 
-def test_pituitary_sagittal_unknown_and_notumor_cases() -> None:
+def test_pituitary_sagittal_unknown_gradcam_and_notumor_cases() -> None:
     pit = map_spatial_to_3d_local(_spatial("pituitary", plane="axial"))
     assert pit.hemisphere == "midline"
     assert pit.target_mesh_node == "SM_Brainstem.001"
@@ -150,12 +136,12 @@ def test_pituitary_sagittal_unknown_and_notumor_cases() -> None:
     assert unk.projection_quality == "uncertain_anchor"
     assert unk.nearby_structures == []
 
-    gcam = map_spatial_to_3d_local(_spatial("notumor", resnet_class="glioma", plane="axial", loc_source="resnet_gradcam_fallback"))
+    gcam = map_spatial_to_3d_local(_spatial("glioma", plane="axial", loc_source="vit_gradcam_fallback"))
     assert gcam.has_tumor is True
     assert gcam.projection_quality == "gradcam_approx"
     assert _is_inside_ellipsoid(gcam.position_3d_meters, gcam.target_mesh_node, ELLIPSOID_MARGIN_TUMOR)
 
-    nt = map_spatial_to_3d_local(_spatial("notumor", resnet_class="notumor", plane="axial", loc_source="none"))
+    nt = map_spatial_to_3d_local(_spatial("notumor", plane="axial", loc_source="none"))
     assert nt.has_tumor is False
     assert nt.projection_quality == "none"
     assert nt.nearby_structures == []
@@ -165,12 +151,10 @@ def test_llm_service_defaults_local_and_sanitizes_errors() -> None:
     settings = get_settings()
     svc = LLM3DService(settings)
     sp = _spatial("glioma", plane="axial")
-
     out_default = svc.generate_annotation(sp, provider=None)
     assert out_default.llm_source == "local_fallback"
     assert out_default.fallback_reason is None
 
-    # Clé API jamais exposée dans le message d'erreur assaini
     secret = "gsk_SUPER_SECRET_DO_NOT_LEAK_12345"
     msg = _sanitize_error_reason(RuntimeError(f"401 Unauthorized invalid_api_key {secret}"), "Groq", secret)
     assert secret not in msg

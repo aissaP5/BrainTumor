@@ -112,12 +112,11 @@ function CompositeCanvas({
 }
 
 const LAYER_OPTIONS: Array<{ key: LayerKey; label: string }> = [
-  { key: "base", label: "IRM recadrée (224×224)" },
-  { key: "unet", label: "Localisation / Masque" },
-  { key: "resnet_gradcam", label: "Grad-CAM (ResNet50)" },
+  { key: "base", label: "IRM 224×224" },
+  { key: "unet", label: "Masque U-Net (ajout)" },
   { key: "vit_gradcam", label: "Token Grad-CAM (ViT)" },
   { key: "vit_rollout", label: "Attention Rollout" },
-  { key: "compare", label: "Vue comparée (3)" },
+  { key: "compare", label: "Vue comparée (2)" },
 ];
 
 export function Lightbox2D({
@@ -134,43 +133,40 @@ export function Lightbox2D({
   predictedClassLabel,
   compact = false,
 }: Lightbox2DProps) {
-  const [activeLayer, setActiveLayer] = useState<LayerKey>("unet");
+  const [activeLayer, setActiveLayer] = useState<LayerKey>("vit_gradcam");
   const [opacity, setOpacity] = useState<number>(72);
 
-  const isFallbackMask = localizationSource === "resnet_gradcam_fallback";
+  const isFallbackMask = localizationSource === "vit_gradcam_fallback";
 
   const activeOverlay = (() => {
     if (activeLayer === "base") return null;
     if (activeLayer === "unet") return unetMaskB64;
-    if (activeLayer === "resnet_gradcam") return explain?.resnet_gradcam_b64 ?? null;
     if (activeLayer === "vit_gradcam") return explain?.vit_gradcam_b64 ?? null;
     if (activeLayer === "vit_rollout") return explain?.vit_attention_rollout_b64 ?? null;
     return null;
   })();
 
   const layerNeedsExplain =
-    activeLayer === "resnet_gradcam" ||
     activeLayer === "vit_gradcam" ||
     activeLayer === "vit_rollout" ||
     activeLayer === "compare";
 
   const targetMismatchVit = Boolean(explain && !explain.target_matches_vit);
-  const targetMismatchResnet = Boolean(explain && !explain.target_matches_resnet);
 
   return (
     <section
       className={`panel-card lightbox-panel ${compact ? "lightbox-compact" : ""}`}
-      aria-label="Inspection 2D et explicabilité"
+      aria-label="Explicabilité 2D ViT-Base"
     >
       <div className="panel-head-row">
         <div>
           <h3>
             <Layers size={16} aria-hidden="true" className="inline-icon" />
-            Inspection 2D &amp; Explicabilité
+            Explicabilité 2D · ViT-Base (BRISC 2025)
           </h3>
           <p className="panel-sub">
-            Superposition sur la coupe 224×224. Distinction explicite entre masque U-Net et
-            carte d&apos;attention Grad-CAM (Grad-CAM ≠ masque de segmentation).
+            Visualisation des régions influençant la classification (Token Grad-CAM et
+            Attention Rollout). Grad-CAM ≠ masque de segmentation.
           </p>
         </div>
 
@@ -192,9 +188,6 @@ export function Lightbox2D({
           )}
           {layerNeedsExplain && targetMismatchVit && (
             <span className="status-chip chip-warn">≠ prédiction ViT</span>
-          )}
-          {layerNeedsExplain && targetMismatchResnet && (
-            <span className="status-chip chip-warn">≠ prédiction ResNet50</span>
           )}
         </div>
       </div>
@@ -270,10 +263,10 @@ export function Lightbox2D({
         <div className="inline-warn" role="note">
           <AlertCircle size={15} aria-hidden="true" />
           <span>
-            <strong>Grad-CAM ≠ masque de segmentation :</strong> cette zone provient
-            exclusivement de ResNet50
+            <strong>Grad-CAM ≠ masque de segmentation :</strong> cette zone provient du
+            repli Token Grad-CAM ViT-Base
             {fallbackTargetClass
-              ? ` (classe cible ResNet50 : ${CLASS_LABELS_FR[fallbackTargetClass]})`
+              ? ` (classe cible : ${CLASS_LABELS_FR[fallbackTargetClass]})`
               : ""}
             . Elle ne délimite pas une frontière tumorale exacte.
           </span>
@@ -303,21 +296,7 @@ export function Lightbox2D({
         )}
 
         {activeLayer === "compare" ? (
-          <div className="compare-3-grid">
-            <figure className="compare-3-card">
-              <CompositeCanvas
-                baseB64={croppedImageB64}
-                overlayB64={explain?.resnet_gradcam_b64 ?? null}
-                opacity={opacity}
-                altLabel="IRM avec superposition Grad-CAM ResNet50"
-              />
-              <figcaption>
-                <strong>
-                  Grad-CAM {targetMismatchResnet ? "(≠ ResNet)" : ""}
-                </strong>
-                <span>ResNet50 · couche layer4</span>
-              </figcaption>
-            </figure>
+          <div className="compare-3-grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
             <figure className="compare-3-card">
               <CompositeCanvas
                 baseB64={croppedImageB64}
@@ -326,9 +305,7 @@ export function Lightbox2D({
                 altLabel="IRM avec superposition Token Grad-CAM ViT-Base"
               />
               <figcaption>
-                <strong>
-                  Token Grad-CAM {targetMismatchVit ? "(≠ ViT)" : ""}
-                </strong>
+                <strong>Token Grad-CAM {targetMismatchVit ? "(≠ ViT)" : ""}</strong>
                 <span>ViT-Base · bloc 12 norm1</span>
               </figcaption>
             </figure>
@@ -360,7 +337,7 @@ export function Lightbox2D({
             )}
             {activeLayer === "unet" && isFallbackMask && unetMaskB64 && (
               <div className="stage-note-pill stage-note-warn">
-                Repli Grad-CAM ResNet50 actif : localisation approximative (≠ segmentation U-Net).
+                Repli Grad-CAM ViT-Base actif : localisation approximative (≠ segmentation U-Net).
               </div>
             )}
             {activeLayer !== "base" &&
@@ -377,19 +354,18 @@ export function Lightbox2D({
 
       <div className="lightbox-legend">
         <span>
-          <strong>Repère :</strong> colormap <code>inferno</code> (Grad-CAM) ·{" "}
+          <strong>Repère :</strong> colormap <code>inferno</code> (Token Grad-CAM) ·{" "}
           <code>turbo</code> (Rollout) · contour{" "}
           <span className={isFallbackMask ? "legend-amber" : "legend-teal"}>
             {isFallbackMask
-              ? "ambre hachuré (repli Grad-CAM ≠ masque)"
+              ? "ambre (repli Grad-CAM ≠ masque)"
               : "teal (masque U-Net 2D)"}
           </span>
         </span>
         {explain && (
           <span className="tabular">
             Classe expliquée : <strong>{CLASS_LABELS_FR[explain.target_class_name]}</strong>{" "}
-            (ViT : {CLASS_LABELS_FR[explain.vit_predicted_class]} · ResNet :{" "}
-            {CLASS_LABELS_FR[explain.resnet_predicted_class]})
+            (ViT : {CLASS_LABELS_FR[explain.vit_predicted_class]})
           </span>
         )}
       </div>

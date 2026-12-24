@@ -1,16 +1,12 @@
-export type DiagnosticClass = "glioma" | "meningioma" | "notumor" | "pituitary";
+export type DiagnosticClass = "glioma" | "meningioma" | "pituitary" | "notumor";
 export type PlaneClass = "axial" | "coronal" | "sagittal" | "unknown";
 export type AspectOrientation = "horizontal" | "vertical" | "unknown";
 export type LocalizationSource =
   | "unet_0.50"
   | "unet_0.20"
-  | "resnet_gradcam_fallback"
+  | "vit_gradcam_fallback"
   | "none";
-export type LocalizationTrigger =
-  | "both_tumor"
-  | "vit_only"
-  | "resnet_only"
-  | "none";
+export type LocalizationTrigger = "tumor_predicted" | "none";
 export type ProjectionQuality =
   | "unet_estimated"
   | "gradcam_approx"
@@ -30,18 +26,19 @@ export type ParenchymalNode =
   | "SM_Cerebellum.001"
   | "SM_Brainstem.001";
 
+// Ordre exact de tumor_vit_base_best.pt (BRISC 2025 unifié)
 export const DIAGNOSTIC_CLASSES: readonly DiagnosticClass[] = [
   "glioma",
   "meningioma",
-  "notumor",
   "pituitary",
+  "notumor",
 ] as const;
 
 export const CLASS_LABELS_FR: Record<DiagnosticClass, string> = {
   glioma: "Gliome",
   meningioma: "Méningiome",
-  notumor: "Sain (sans tumeur)",
   pituitary: "Adénome hypophysaire",
+  notumor: "Sain (sans tumeur)",
 };
 
 export const PLANE_LABELS_FR: Record<PlaneClass, string> = {
@@ -54,7 +51,7 @@ export const PLANE_LABELS_FR: Record<PlaneClass, string> = {
 export const LOCALIZATION_LABELS_FR: Record<LocalizationSource, string> = {
   "unet_0.50": "U-Net 0,50",
   "unet_0.20": "U-Net 0,20",
-  resnet_gradcam_fallback: "Repli Grad-CAM (approx.)",
+  vit_gradcam_fallback: "Repli Grad-CAM ViT (approx.)",
   none: "Aucun masque",
 };
 
@@ -83,9 +80,6 @@ export interface AnatomicalHints {
 export interface SpatialJSON {
   tumor_class: DiagnosticClass;
   vit_confidence: number;
-  resnet_class: DiagnosticClass;
-  resnet_confidence: number;
-  models_agree: boolean;
   plane: PlaneClass;
   plane_available: boolean;
   plane_confidence: number;
@@ -95,7 +89,7 @@ export interface SpatialJSON {
   tumor_detected_in_mask: boolean;
   localization_trigger: LocalizationTrigger;
   localization_reliable: boolean;
-  fallback_model_source: "resnet50" | null;
+  fallback_model_source: "vit_base" | null;
   fallback_target_class: DiagnosticClass | null;
   centroid_xy_norm: number[] | null;
   bbox_xyxy_norm: number[] | null;
@@ -138,8 +132,7 @@ export interface ModelPred {
 }
 
 export interface ModelsLoaded {
-  vit_base: boolean;
-  resnet50: boolean;
+  tumor_vit_base: boolean;
   plane_resnet50: boolean;
   tumor_unet: boolean;
 }
@@ -151,7 +144,6 @@ export interface LLMProvidersConfigured {
 
 export interface CalibratedThresholds {
   standard: number;
-  resnet: number;
   vit: number;
   validated_on_val_split: boolean;
   provenance_note: string;
@@ -174,6 +166,7 @@ export interface SampleItem {
   filename: string;
   category: string | null;
   ground_truth: DiagnosticClass | null;
+  plane_code: string | null;
   thumbnail_url: string;
 }
 
@@ -196,11 +189,9 @@ export interface PredictResponse {
   ground_truth: DiagnosticClass | null;
   cropped_image_b64: string;
   unet_mask_b64: string | null;
-  agreement: boolean;
   needs_review: boolean;
   review_reasons: string[];
   vit: ModelPred;
-  resnet: ModelPred;
   spatial_json: SpatialJSON;
   annotation_3d: AnatomyAnnotation3D;
 }
@@ -209,10 +200,7 @@ export interface ExplainResponse {
   target_class_index: number;
   target_class_name: DiagnosticClass;
   vit_predicted_class: DiagnosticClass;
-  resnet_predicted_class: DiagnosticClass;
   target_matches_vit: boolean;
-  target_matches_resnet: boolean;
-  resnet_gradcam_b64: string | null;
   vit_gradcam_b64: string | null;
   vit_attention_rollout_b64: string | null;
   rollout_is_class_agnostic: boolean;
@@ -225,18 +213,14 @@ export interface LocalHistoryEntry {
   source: "upload" | "gallery";
   vitClass: DiagnosticClass;
   vitConfidence: number;
-  resnetClass: DiagnosticClass;
-  resnetConfidence: number;
-  agreement: boolean;
+  pTumor: number;
   plane: PlaneClass;
   localizationSource: LocalizationSource;
-  projectionQuality: ProjectionQuality;
 }
 
 export type LayerKey =
   | "base"
   | "unet"
-  | "resnet_gradcam"
   | "vit_gradcam"
   | "vit_rollout"
   | "compare";

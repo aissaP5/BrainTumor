@@ -11,8 +11,6 @@ import {
   AlertTriangle,
   Box,
   Brain,
-  CheckCircle2,
-  Columns2,
   Cpu,
   Download,
   Eye,
@@ -62,26 +60,25 @@ import {
 } from "./types";
 
 type InputTab = "upload" | "gallery";
-type MainView = "3d" | "2d" | "split";
+type MainView = "classification" | "explain2d" | "addon3d";
 
-const HISTORY_STORAGE_KEY = "btlab3d_local_history_v1";
+const HISTORY_STORAGE_KEY = "btlab3d_local_history_v2";
 const HISTORY_MAX_ITEMS = 25;
 
 const CATEGORY_LABELS_FR: Record<string, string> = {
   all: "Tout",
-  vit_wins: "ViT gagne",
-  resnet_wins: "ResNet gagne",
-  both_wrong: "2 erreurs",
-  clean: "Sains",
+  glioma: "Gliomes",
+  meningioma: "Méningiomes",
+  pituitary: "Hypophyse",
+  notumor: "Sains",
 };
 
 const DEFAULT_THRESHOLDS: CalibratedThresholds = {
   standard: 0.5,
-  resnet: 0.3572,
-  vit: 0.693,
-  validated_on_val_split: false,
+  vit: 0.78567,
+  validated_on_val_split: true,
   provenance_note:
-    "Seuils repris du rapport académique antérieur (non re-validés localement faute de val_predictions.csv).",
+    "Seuil ViT-Base calibré (0,7857) issu de brisc_unified_metrics.json (BRISC 2025).",
 };
 
 function readStoredHistory(): LocalHistoryEntry[] {
@@ -111,11 +108,11 @@ export default function App() {
   const [revealLoading, setRevealLoading] = useState(false);
 
   const [inputTab, setInputTab] = useState<InputTab>("upload");
-  const [mainView, setMainView] = useState<MainView>("3d");
+  // Vue principale : CLASSIFICATION d'abord ; 3D & orientation sont des ajouts optionnels.
+  const [mainView, setMainView] = useState<MainView>("classification");
   const [dragActive, setDragActive] = useState(false);
 
-  // Confidentialité : mode LOCAL strictement par défaut, même si des clés sont présentes dans .env.
-  // Les clés API sont gérées exclusivement côté serveur (.env), jamais saisies dans l'interface.
+  // Confidentialité : mode LOCAL strictement par défaut ; clés API exclusivement dans .env.
   const [llmProvider, setLlmProvider] = useState<LLMProvider>("local");
   const [remoteDisclosureOpen, setRemoteDisclosureOpen] = useState<LLMProvider | null>(null);
 
@@ -137,19 +134,16 @@ export default function App() {
   } | null>(null);
   const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
 
-  // Historique local métadonnées uniquement, soumis au consentement explicite (aucune image stockée).
   const [historyConsent, setHistoryConsent] = useState(false);
   const [localHistory, setLocalHistory] = useState<LocalHistoryEntry[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  // Séquences monotones pour éviter toute réponse asynchrone obsolète.
   const predictSeqRef = useRef(0);
   const explainSeqRef = useRef(0);
   const remapSeqRef = useRef(0);
 
-  // Chargement initial : santé + galerie sans vérité terrain (blindMode=true par défaut).
   useEffect(() => {
     const controller = new AbortController();
     Promise.all([
@@ -172,7 +166,6 @@ export default function App() {
     return () => controller.abort();
   }, []);
 
-  // Rechargement de la galerie lorsque l'utilisateur active/désactive explicitement le mode aveugle.
   const reloadSamples = useCallback(async (nextBlindMode: boolean) => {
     try {
       const res = await fetchSamples(undefined, !nextBlindMode);
@@ -181,11 +174,10 @@ export default function App() {
         setCategoryFilter("all");
       }
     } catch {
-      // On conserve la liste précédente si le rafraîchissement échoue.
+      // Conserve la liste précédente en cas d'échec.
     }
   }, []);
 
-  // Charge l'historique uniquement après consentement explicite.
   useEffect(() => {
     if (historyConsent) {
       setLocalHistory(readStoredHistory());
@@ -214,19 +206,16 @@ export default function App() {
         source: res.source,
         vitClass: res.vit.predicted_class,
         vitConfidence: res.vit.confidence,
-        resnetClass: res.resnet.predicted_class,
-        resnetConfidence: res.resnet.confidence,
-        agreement: res.agreement,
+        pTumor: res.vit.p_tumor,
         plane: res.spatial_json.plane,
         localizationSource: res.spatial_json.localization_source,
-        projectionQuality: res.annotation_3d.projection_quality,
       };
       setLocalHistory((prev) => {
         const next = [entry, ...prev].slice(0, HISTORY_MAX_ITEMS);
         try {
           window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
         } catch {
-          // Ignore les erreurs de quota navigateur.
+          // Ignore quota errors.
         }
         return next;
       });
@@ -286,7 +275,7 @@ export default function App() {
 
   useEffect(() => {
     if (!prediction) return;
-    if (mainView === "2d" || mainView === "split") {
+    if (mainView === "explain2d") {
       void ensureExplainLoaded(
         prediction.cache_key,
         explainTargetClass,
@@ -304,7 +293,8 @@ export default function App() {
       setSelectedStructureIdx(null);
       setExplainTargetClass(null);
       setExplainError(null);
-      setMainView("3d");
+      // Toujours ouvrir la vue Classification en premier !
+      setMainView("classification");
       if (res.annotation_3d.has_tumor) {
         setFocusRequest({
           position: res.annotation_3d.position_3d_meters,
@@ -339,10 +329,7 @@ export default function App() {
     setPredictLoading(true);
     setPredictError(null);
     try {
-      const res = await predictUpload({
-        file,
-        llmProvider,
-      });
+      const res = await predictUpload({ file, llmProvider });
       if (seq !== predictSeqRef.current) return;
       applyNewPrediction(res, null);
     } catch (err) {
@@ -357,42 +344,14 @@ export default function App() {
     }
   };
 
-  const handleSelectSample = async (sampleId: string, alsoExplain = false) => {
+  const handleSelectSample = async (sampleId: string) => {
     const seq = ++predictSeqRef.current;
     setPredictLoading(true);
     setPredictError(null);
     try {
-      const res = await predictSample({
-        sampleId,
-        llmProvider,
-        blindMode,
-      });
+      const res = await predictSample({ sampleId, llmProvider, blindMode });
       if (seq !== predictSeqRef.current) return;
       applyNewPrediction(res, sampleId);
-      if (alsoExplain) {
-        const expSeq = ++explainSeqRef.current;
-        setExplainLoading(true);
-        try {
-          const exp = await fetchExplain({
-            cacheKey: res.cache_key,
-            targetClass: null,
-          });
-          if (expSeq !== explainSeqRef.current) return;
-          setExplainCache((prev) => ({
-            ...prev,
-            [`${res.cache_key}:${res.vit.predicted_index}`]: exp,
-          }));
-        } catch (expErr) {
-          if (expSeq !== explainSeqRef.current) return;
-          setExplainError(
-            expErr instanceof Error ? expErr.message : "Explicabilité indisponible."
-          );
-        } finally {
-          if (expSeq === explainSeqRef.current) {
-            setExplainLoading(false);
-          }
-        }
-      }
     } catch (err) {
       if (seq !== predictSeqRef.current) return;
       setPredictError(
@@ -441,7 +400,6 @@ export default function App() {
       return;
     }
     if (llmProvider === nextProvider) return;
-    // Activation distante : consentement explicite avec divulgation des données transmises.
     setRemoteDisclosureOpen(nextProvider);
   };
 
@@ -473,17 +431,16 @@ export default function App() {
     if (!prediction || !annotation) return;
     const payload = {
       exported_at: new Date().toISOString(),
+      model_suite: "BRISC 2025 unifiée (ViT-Base principal)",
       disclaimer:
         "Prototype académique pédagogique — hors usage clinique. Aucune image brute incluse.",
       filename: prediction.filename,
       source: prediction.source,
-      agreement: prediction.agreement,
       needs_review: prediction.needs_review,
       review_reasons: prediction.review_reasons,
-      vit: prediction.vit,
-      resnet: prediction.resnet,
-      spatial_json: prediction.spatial_json,
-      annotation_3d: annotation,
+      classification_vit: prediction.vit,
+      addon_spatial_orientation: prediction.spatial_json,
+      addon_annotation_3d: annotation,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json",
@@ -491,19 +448,15 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `braintumor_lab_analyse_${prediction.cache_key}.json`;
+    link.download = `braintumor_classification_${prediction.cache_key}.json`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
   const availableProviders = useMemo<LLMProvider[]>(() => {
     const list: LLMProvider[] = ["local"];
-    if (health?.llm_providers_configured.groq) {
-      list.push("groq");
-    }
-    if (health?.llm_providers_configured.gemini) {
-      list.push("gemini");
-    }
+    if (health?.llm_providers_configured.groq) list.push("groq");
+    if (health?.llm_providers_configured.gemini) list.push("gemini");
     return list;
   }, [health]);
 
@@ -512,25 +465,19 @@ export default function App() {
     return samples.filter((s) => s.category === categoryFilter);
   }, [samples, categoryFilter, blindMode]);
 
-  const handleRandomExplain = () => {
+  const handleRandomSample = () => {
     const pool = filteredSamples.length > 0 ? filteredSamples : samples;
     if (pool.length === 0) return;
     const chosen = pool[Math.floor(Math.random() * pool.length)];
-    void handleSelectSample(chosen.id, true);
+    void handleSelectSample(chosen.id);
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragActive(false);
     const file = event.dataTransfer.files?.[0];
-    if (file) {
-      void handleUploadFile(file);
-    }
+    if (file) void handleUploadFile(file);
   };
-
-  const loadedModelsCount = health
-    ? Object.values(health.models_loaded).filter(Boolean).length
-    : 0;
 
   const llmBadge = useMemo(() => {
     if (!annotation) {
@@ -560,15 +507,15 @@ export default function App() {
   return (
     <div className="app-shell">
       <div className="app-frame">
-        {/* RAIL LATÉRAL TEAL */}
-        <aside className="side-rail" aria-label="Source IRM et télémétrie">
+        {/* RAIL LATÉRAL */}
+        <aside className="side-rail" aria-label="Source IRM et informations système">
           <div className="brand-row">
             <span className="brand-mark" aria-hidden="true">
               <Brain size={20} />
             </span>
             <div>
-              <h1 className="brand-title">BrainTumor Lab 3D</h1>
-              <span className="brand-sub">Diagnostic IRM · 3D local</span>
+              <h1 className="brand-title">BrainTumor Lab</h1>
+              <span className="brand-sub">Classification IRM · ViT-Base</span>
             </div>
           </div>
 
@@ -621,10 +568,10 @@ export default function App() {
                     )}
                   </span>
                   <strong>
-                    {predictLoading ? "Analyse en cours…" : "Déposer une IRM 2D"}
+                    {predictLoading ? "Classification en cours…" : "Déposer une IRM 2D"}
                   </strong>
                   <span className="dropzone-hint">
-                    PNG, JPG, TIFF, BMP, WEBP · traitement 100 % local
+                    PNG, JPG, TIFF, BMP, WEBP · 100 % local
                   </span>
                   <input
                     ref={fileInputRef}
@@ -633,9 +580,7 @@ export default function App() {
                     className="sr-only"
                     onChange={(event) => {
                       const f = event.target.files?.[0];
-                      if (f) {
-                        void handleUploadFile(f);
-                      }
+                      if (f) void handleUploadFile(f);
                       event.target.value = "";
                     }}
                   />
@@ -646,8 +591,8 @@ export default function App() {
                 {samples.length > 0 && (
                   <>
                     {!blindMode && (
-                      <div className="gallery-filters" role="group" aria-label="Filtrer la galerie">
-                        {["all", "vit_wins", "resnet_wins", "both_wrong", "clean"].map((cat) => (
+                      <div className="gallery-filters" role="group" aria-label="Filtrer par classe">
+                        {["all", "glioma", "meningioma", "pituitary", "notumor"].map((cat) => (
                           <button
                             key={cat}
                             type="button"
@@ -664,10 +609,10 @@ export default function App() {
                       type="button"
                       className="btn-rail-primary"
                       disabled={predictLoading}
-                      onClick={handleRandomExplain}
+                      onClick={handleRandomSample}
                     >
                       <Shuffle size={14} aria-hidden="true" />
-                      Cas aléatoire &amp; 3D
+                      Classifier un cas aléatoire
                     </button>
 
                     <div className="blind-row">
@@ -700,7 +645,7 @@ export default function App() {
                             ? "…"
                             : revealedTruth
                               ? "Masquer"
-                              : "Révéler vérité"}
+                              : "Vérité"}
                         </button>
                       )}
                     </div>
@@ -710,21 +655,19 @@ export default function App() {
                 {filteredSamples.length === 0 ? (
                   <div className="gallery-empty">
                     <p>
-                      Aucune coupe dans <code>artifacts/demo_samples/</code> pour le
-                      moment. Utilisez l&apos;onglet <strong>Importer IRM 2D</strong>.
+                      Aucune coupe dans <code>artifacts/demo_samples/</code>. Utilisez{" "}
+                      <strong>Importer IRM 2D</strong>.
                     </p>
                   </div>
                 ) : (
-                  <ul className="sample-list" aria-label="Échantillons du jeu de test">
+                  <ul className="sample-list" aria-label="Échantillons BRISC test">
                     {filteredSamples.map((sample) => {
                       const active = activeSampleId === sample.id;
                       const catLabel = sample.category
                         ? CATEGORY_LABELS_FR[sample.category] ?? sample.category
                         : "Masqué (aveugle)";
-                      const gtLabel =
-                        sample.ground_truth && !blindMode
-                          ? ` · ${CLASS_LABELS_FR[sample.ground_truth]}`
-                          : "";
+                      const planeTag =
+                        sample.plane_code && !blindMode ? ` · ${sample.plane_code.toUpperCase()}` : "";
                       return (
                         <li key={sample.id}>
                           <button
@@ -742,7 +685,7 @@ export default function App() {
                               <span className="sample-name">{sample.filename}</span>
                               <span className="sample-sub">
                                 {catLabel}
-                                {gtLabel}
+                                {planeTag}
                               </span>
                             </div>
                           </button>
@@ -754,43 +697,6 @@ export default function App() {
               </div>
             )}
           </div>
-
-          {prediction && (
-            <div className="rail-card rail-telemetry" aria-label="Télémétrie spatiale ML">
-              <div className="telemetry-head">
-                <Activity size={15} aria-hidden="true" />
-                <span>Télémétrie spatiale</span>
-              </div>
-              <dl className="telemetry-grid">
-                <div>
-                  <dt>Plan</dt>
-                  <dd>{PLANE_LABELS_FR[prediction.spatial_json.plane]}</dd>
-                </div>
-                <div>
-                  <dt>Confiance</dt>
-                  <dd className="tabular">
-                    {prediction.spatial_json.plane_available
-                      ? `${(prediction.spatial_json.plane_confidence * 100).toFixed(1)} %`
-                      : "N/A"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Localisation</dt>
-                  <dd>{LOCALIZATION_LABELS_FR[prediction.spatial_json.localization_source]}</dd>
-                </div>
-                <div>
-                  <dt>Surface</dt>
-                  <dd className="tabular">
-                    {prediction.spatial_json.mask_area_pct_of_crop.toFixed(2)} %
-                  </dd>
-                </div>
-                <div className="telemetry-span-2">
-                  <dt>Hémisphère</dt>
-                  <dd>{annotation ? HEMISPHERE_LABELS_FR[annotation.hemisphere] : "—"}</dd>
-                </div>
-              </dl>
-            </div>
-          )}
 
           {/* Historique local métadonnées uniquement (opt-in) */}
           <div className="rail-card rail-history">
@@ -837,7 +743,9 @@ export default function App() {
               <Cpu size={14} aria-hidden="true" />
               <span>
                 {health
-                  ? `${health.device.toUpperCase()} · ${loadedModelsCount}/4 modèles`
+                  ? `${health.device.toUpperCase()} · ViT-Base ${
+                      health.models_loaded.tumor_vit_base ? "OK" : "ABSENT"
+                    }`
                   : "Connexion…"}
               </span>
             </div>
@@ -853,15 +761,13 @@ export default function App() {
           <header className="topbar">
             <div className="topbar-left">
               <div className="topbar-title-row">
-                <h2>{prediction ? prediction.filename : "Importer une coupe IRM 2D"}</h2>
+                <h2>{prediction ? prediction.filename : "Classification IRM cérébrale"}</h2>
                 {prediction && (
                   <span
                     className={`status-chip ${
-                      prediction.needs_review
-                        ? "chip-warn"
-                        : prediction.vit.predicted_class === "notumor"
-                          ? "chip-ok"
-                          : "chip-navy"
+                      prediction.vit.predicted_class === "notumor"
+                        ? "chip-ok"
+                        : "chip-danger"
                     }`}
                   >
                     {CLASS_LABELS_FR[prediction.vit.predicted_class]} ·{" "}
@@ -871,35 +777,38 @@ export default function App() {
                   </span>
                 )}
                 {showTruthNow && effectiveGroundTruth && (
-                  <span className="status-chip chip-ok">
+                  <span className="status-chip chip-navy">
                     Vérité : {CLASS_LABELS_FR[effectiveGroundTruth]}
                   </span>
                 )}
               </div>
               <p className="academic-disclaimer">
-                Prototype académique — Estimation 3D pédagogique depuis coupe 2D unique, hors usage clinique.
+                Prototype académique (BRISC 2025) — Classification principale ViT-Base ; orientation et 3D en ajout pédagogique, hors usage clinique.
               </p>
             </div>
 
             <div className="topbar-controls">
-              <div className="llm-switch" role="group" aria-label="Moteur d'analyse 3D">
-                {availableProviders.map((prov) => (
-                  <button
-                    key={prov}
-                    type="button"
-                    className={`llm-btn ${llmProvider === prov ? "llm-btn-active" : ""}`}
-                    onClick={() => handleProviderButtonClick(prov)}
-                    disabled={remapLoading}
-                  >
-                    {prov === "groq" ? "Groq" : prov === "gemini" ? "Gemini" : "Local"}
-                  </button>
-                ))}
-              </div>
-
-              <span className={`llm-status-pill llm-tone-${llmBadge.tone}`}>
-                <span className="llm-dot" aria-hidden="true" />
-                {remapLoading ? "Mise à jour…" : llmBadge.label}
-              </span>
+              {mainView === "addon3d" && (
+                <>
+                  <div className="llm-switch" role="group" aria-label="Moteur texte ajout 3D">
+                    {availableProviders.map((prov) => (
+                      <button
+                        key={prov}
+                        type="button"
+                        className={`llm-btn ${llmProvider === prov ? "llm-btn-active" : ""}`}
+                        onClick={() => handleProviderButtonClick(prov)}
+                        disabled={remapLoading}
+                      >
+                        {prov === "groq" ? "Groq" : prov === "gemini" ? "Gemini" : "Local"}
+                      </button>
+                    ))}
+                  </div>
+                  <span className={`llm-status-pill llm-tone-${llmBadge.tone}`}>
+                    <span className="llm-dot" aria-hidden="true" />
+                    {remapLoading ? "Mise à jour…" : llmBadge.label}
+                  </span>
+                </>
+              )}
 
               {prediction && (
                 <>
@@ -938,11 +847,11 @@ export default function App() {
                   onClick={() => setHealthPopoverOpen((v) => !v)}
                 >
                   <Info size={14} aria-hidden="true" />
-                  Système
+                  Modèles
                 </button>
                 {healthPopoverOpen && (
-                  <div className="health-popover" role="region" aria-label="État des modèles et artefacts">
-                    <h4>État local</h4>
+                  <div className="health-popover" role="region" aria-label="État des modèles BRISC 2025">
+                    <h4>Suite unifiée BRISC 2025</h4>
                     {healthError ? (
                       <p className="popover-err">{healthError}</p>
                     ) : health ? (
@@ -953,31 +862,25 @@ export default function App() {
                             <strong className="tabular">{health.device.toUpperCase()}</strong>
                           </li>
                           <li>
-                            <span>ViT-Base</span>
-                            <strong className={health.models_loaded.vit_base ? "txt-ok" : "txt-err"}>
-                              {health.models_loaded.vit_base ? "Chargé" : "Absent"}
+                            <span><strong>ViT-Base (principal)</strong></span>
+                            <strong className={health.models_loaded.tumor_vit_base ? "txt-ok" : "txt-err"}>
+                              {health.models_loaded.tumor_vit_base ? "Chargé" : "Absent"}
                             </strong>
                           </li>
                           <li>
-                            <span>ResNet50</span>
-                            <strong className={health.models_loaded.resnet50 ? "txt-ok" : "txt-err"}>
-                              {health.models_loaded.resnet50 ? "Chargé" : "Absent"}
-                            </strong>
-                          </li>
-                          <li>
-                            <span>plane_resnet50</span>
+                            <span>Orientation (ajout)</span>
                             <strong className={health.models_loaded.plane_resnet50 ? "txt-ok" : "txt-warn"}>
                               {health.models_loaded.plane_resnet50 ? "Chargé" : "Absent"}
                             </strong>
                           </li>
                           <li>
-                            <span>tumor_unet</span>
+                            <span>U-Net seg. (ajout)</span>
                             <strong className={health.models_loaded.tumor_unet ? "txt-ok" : "txt-warn"}>
                               {health.models_loaded.tumor_unet ? "Chargé" : "Absent"}
                             </strong>
                           </li>
                           <li>
-                            <span>human_brain.glb</span>
+                            <span>Atlas 3D (ajout)</span>
                             <strong className={health.brain_glb_available ? "txt-ok" : "txt-err"}>
                               {health.brain_glb_available ? "Disponible" : "Manquant"}
                             </strong>
@@ -1000,7 +903,6 @@ export default function App() {
             </div>
           </header>
 
-          {/* Bannière de consentement explicite avant tout envoi vers un fournisseur LLM distant */}
           {remoteDisclosureOpen && (
             <div className="alert-banner alert-warn" role="alertdialog" aria-label="Confirmation envoi LLM distant">
               <ShieldAlert size={18} aria-hidden="true" />
@@ -1009,8 +911,8 @@ export default function App() {
                   Activer le fournisseur distant {remoteDisclosureOpen === "groq" ? "Groq" : "Gemini"} ?
                 </strong>
                 <p style={{ margin: "3px 0 0", fontSize: "0.8rem" }}>
-                  Seul le <strong>JSON spatial structuré</strong> (classes, scores, plan, centroïde)
-                  est transmis pour enrichir les descriptions pédagogiques.{" "}
+                  Seul le <strong>JSON spatial structuré</strong> est transmis pour enrichir la
+                  description pédagogique de l&apos;ajout 3D.{" "}
                   <strong>L&apos;image IRM brute n&apos;est jamais envoyée.</strong>
                 </p>
               </div>
@@ -1041,18 +943,7 @@ export default function App() {
             </div>
           )}
 
-          {prediction && !prediction.spatial_json.plane_available && (
-            <div className="alert-banner alert-warn" role="note">
-              <AlertTriangle size={16} aria-hidden="true" />
-              <span>
-                <strong>Plan IRM inconnu :</strong> le classificateur{" "}
-                <code>plane_resnet50_best.pt</code> est absent. Aucune confiance axiale
-                artificielle n&apos;est appliquée et la latéralité anatomique 3D reste indéterminée.
-              </span>
-            </div>
-          )}
-
-          {/* AVANT UPLOAD : AUCUN RENDU 3D */}
+          {/* AVANT UPLOAD */}
           {!prediction ? (
             <div className="landing-stage">
               <div
@@ -1082,14 +973,14 @@ export default function App() {
                 </span>
                 <h3>
                   {predictLoading
-                    ? "Analyse de l'IRM en cours…"
-                    : "Déposez votre image IRM ici"}
+                    ? "Classification de l'IRM en cours…"
+                    : "Importer une IRM cérébrale pour classification"}
                 </h3>
                 <p>
-                  L&apos;analyse s&apos;exécute localement en mode{" "}
-                  <strong>CPU-first (mode LLM local par défaut)</strong> avec comparaison{" "}
-                  <strong>ViT-Base / ResNet50</strong>, explicabilité et projection 3D
-                  pédagogique.
+                  Le modèle principal <strong>ViT-Base (BRISC 2025)</strong> classifie la coupe
+                  en 4 classes (<em>Gliome, Méningiome, Adénome hypophysaire, Sain</em>) avec
+                  triage binaire calibré. L&apos;explicabilité 2D, l&apos;orientation et la vue 3D
+                  sont disponibles en complément.
                 </p>
                 <button
                   type="button"
@@ -1110,12 +1001,12 @@ export default function App() {
                   <div>
                     <h3>
                       <FileImage size={16} aria-hidden="true" className="inline-icon" />
-                      Jeu de test existant ({samples.length})
+                      Jeu de test BRISC 2025 ({samples.length})
                     </h3>
                     <p className="panel-sub">
                       {blindMode
-                        ? "Mode aveugle strict actif : les catégories et vérités terrain ne sont pas transmises avant révélation."
-                        : "Sélectionnez directement une coupe de test pour lancer l'analyse."}
+                        ? "Mode aveugle strict actif : les étiquettes sont masquées jusqu'à révélation explicite."
+                        : "Sélectionnez directement une coupe du split test pour lancer la classification."}
                     </p>
                   </div>
                   {samples.length > 0 && (
@@ -1123,7 +1014,7 @@ export default function App() {
                       type="button"
                       className="btn-outline-sm"
                       disabled={predictLoading}
-                      onClick={handleRandomExplain}
+                      onClick={handleRandomSample}
                     >
                       <Shuffle size={14} aria-hidden="true" />
                       Tester une image aléatoire
@@ -1133,10 +1024,8 @@ export default function App() {
 
                 {samples.length === 0 ? (
                   <p className="landing-empty-note">
-                    Aucune image de test n&apos;est encore présente dans{" "}
-                    <code>artifacts/demo_samples/</code>. Placez vos coupes via{" "}
-                    <code>scripts/prepare_samples.py</code> ou importez directement une image
-                    IRM ci-dessus.
+                    Aucune image de test dans <code>artifacts/demo_samples/</code>. Importez
+                    directement une IRM ci-dessus.
                   </p>
                 ) : (
                   <div className="landing-sample-grid">
@@ -1169,51 +1058,138 @@ export default function App() {
             </div>
           ) : (
             <>
+              {/* ONGLETS : CLASSIFICATION EN PREMIER, 3D & ORIENTATION EN AJOUT */}
               <div className="view-bar no-print">
-                <div className="view-tabs" role="tablist" aria-label="Mode d'affichage">
+                <div className="view-tabs" role="tablist" aria-label="Vues d'analyse">
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={mainView === "3d"}
-                    className={`view-tab ${mainView === "3d" ? "view-tab-active" : ""}`}
-                    onClick={() => setMainView("3d")}
+                    aria-selected={mainView === "classification"}
+                    className={`view-tab ${mainView === "classification" ? "view-tab-active" : ""}`}
+                    onClick={() => setMainView("classification")}
                   >
-                    <Box size={15} aria-hidden="true" />
-                    Cerveau 3D &amp; Anatomie
+                    <Activity size={15} aria-hidden="true" />
+                    Classification
                   </button>
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={mainView === "2d"}
-                    className={`view-tab ${mainView === "2d" ? "view-tab-active" : ""}`}
-                    onClick={() => setMainView("2d")}
+                    aria-selected={mainView === "explain2d"}
+                    className={`view-tab ${mainView === "explain2d" ? "view-tab-active" : ""}`}
+                    onClick={() => setMainView("explain2d")}
                   >
                     <Layers size={15} aria-hidden="true" />
-                    Inspection 2D &amp; Explicabilité
+                    Explicabilité 2D
                   </button>
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={mainView === "split"}
-                    className={`view-tab view-tab-split ${mainView === "split" ? "view-tab-active" : ""}`}
-                    onClick={() => setMainView("split")}
+                    aria-selected={mainView === "addon3d"}
+                    className={`view-tab view-tab-addon ${mainView === "addon3d" ? "view-tab-active" : ""}`}
+                    onClick={() => setMainView("addon3d")}
                   >
-                    <Columns2 size={15} aria-hidden="true" />
-                    Modèle 3D + IRM
+                    <Box size={15} aria-hidden="true" />
+                    Orientation &amp; 3D
+                    <span className="tab-addon-tag">ajout</span>
                   </button>
                 </div>
 
                 {predictLoading && (
                   <span className="topbar-busy">
                     <Loader2 size={14} className="spin" aria-hidden="true" />
-                    Nouvelle analyse en cours…
+                    Nouvelle classification en cours…
                   </span>
                 )}
               </div>
 
               <div className="workspace-content">
-                {mainView === "3d" && (
+                {mainView === "classification" && (
+                  <ModelCompare
+                    vit={prediction.vit}
+                    croppedImageB64={prediction.cropped_image_b64}
+                    unetMaskB64={prediction.unet_mask_b64}
+                    localizationSource={prediction.spatial_json.localization_source}
+                    maskAreaPct={prediction.spatial_json.mask_area_pct_of_crop}
+                    plane={prediction.spatial_json.plane}
+                    planeAvailable={prediction.spatial_json.plane_available}
+                    planeConfidence={prediction.spatial_json.plane_confidence}
+                    needsReview={prediction.needs_review}
+                    reviewReasons={prediction.review_reasons}
+                    groundTruth={effectiveGroundTruth}
+                    blindMode={blindMode}
+                    revealTruth={revealedTruth !== null}
+                    thresholds={health?.calibrated_thresholds ?? DEFAULT_THRESHOLDS}
+                    onOpenAddon3D={() => setMainView("addon3d")}
+                  />
+                )}
+
+                {mainView === "explain2d" && (
+                  <Lightbox2D
+                    croppedImageB64={prediction.cropped_image_b64}
+                    unetMaskB64={prediction.unet_mask_b64}
+                    localizationSource={prediction.spatial_json.localization_source}
+                    fallbackTargetClass={prediction.spatial_json.fallback_target_class}
+                    maskAreaPct={prediction.spatial_json.mask_area_pct_of_crop}
+                    explain={activeExplain}
+                    explainLoading={explainLoading}
+                    explainError={explainError}
+                    targetClass={explainTargetClass}
+                    onTargetClassChange={(cls) => setExplainTargetClass(cls)}
+                    predictedClassLabel={CLASS_LABELS_FR[prediction.vit.predicted_class]}
+                  />
+                )}
+
+                {mainView === "addon3d" && (
                   <>
+                    <div className="addon-notice-banner" role="note">
+                      <Info size={15} aria-hidden="true" />
+                      <span>
+                        <strong>Module complémentaire (ajout pédagogique) :</strong>{" "}
+                        détection d&apos;orientation (<code>plane_resnet50</code>), masque{" "}
+                        <code>U-Net</code> et projection illustrative 2D → 3D. La fonction
+                        principale demeure la <strong>classification ViT-Base</strong>.
+                      </span>
+                    </div>
+
+                    {!prediction.spatial_json.plane_available && (
+                      <div className="alert-banner alert-warn" role="note">
+                        <AlertTriangle size={16} aria-hidden="true" />
+                        <span>
+                          <strong>Orientation indisponible :</strong> le classificateur{" "}
+                          <code>plane_resnet50_best.pt</code> est absent.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="addon-orientation-strip">
+                      <div>
+                        <span>Plan détecté</span>
+                        <strong>{PLANE_LABELS_FR[prediction.spatial_json.plane]}</strong>
+                      </div>
+                      <div>
+                        <span>Confiance plan</span>
+                        <strong className="tabular">
+                          {prediction.spatial_json.plane_available
+                            ? `${(prediction.spatial_json.plane_confidence * 100).toFixed(1)} %`
+                            : "N/A"}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Localisation</span>
+                        <strong>{LOCALIZATION_LABELS_FR[prediction.spatial_json.localization_source]}</strong>
+                      </div>
+                      <div>
+                        <span>Surface</span>
+                        <strong className="tabular">
+                          {prediction.spatial_json.mask_area_pct_of_crop.toFixed(2)} %
+                        </strong>
+                      </div>
+                      <div>
+                        <span>Hémisphère</span>
+                        <strong>{annotation ? HEMISPHERE_LABELS_FR[annotation.hemisphere] : "—"}</strong>
+                      </div>
+                    </div>
+
                     <Brain3DViewer
                       brainGlbAvailable={health ? health.brain_glb_available : true}
                       annotation={annotation}
@@ -1224,78 +1200,6 @@ export default function App() {
                       focusRequest={focusRequest}
                     />
                     {renderAnatomyPanel()}
-                  </>
-                )}
-
-                {mainView === "2d" && (
-                  <>
-                    <Lightbox2D
-                      croppedImageB64={prediction.cropped_image_b64}
-                      unetMaskB64={prediction.unet_mask_b64}
-                      localizationSource={prediction.spatial_json.localization_source}
-                      fallbackTargetClass={prediction.spatial_json.fallback_target_class}
-                      maskAreaPct={prediction.spatial_json.mask_area_pct_of_crop}
-                      explain={activeExplain}
-                      explainLoading={explainLoading}
-                      explainError={explainError}
-                      targetClass={explainTargetClass}
-                      onTargetClassChange={(cls) => setExplainTargetClass(cls)}
-                      predictedClassLabel={CLASS_LABELS_FR[prediction.vit.predicted_class]}
-                    />
-                    <ModelCompare
-                      vit={prediction.vit}
-                      resnet={prediction.resnet}
-                      agreement={prediction.agreement}
-                      needsReview={prediction.needs_review}
-                      reviewReasons={prediction.review_reasons}
-                      groundTruth={effectiveGroundTruth}
-                      blindMode={blindMode}
-                      revealTruth={revealedTruth !== null}
-                      thresholds={health?.calibrated_thresholds ?? DEFAULT_THRESHOLDS}
-                    />
-                  </>
-                )}
-
-                {mainView === "split" && (
-                  <>
-                    <div className="split-grid">
-                      <Brain3DViewer
-                        brainGlbAvailable={health ? health.brain_glb_available : true}
-                        annotation={annotation}
-                        plane={prediction.spatial_json.plane}
-                        croppedImageB64={prediction.cropped_image_b64}
-                        selectedStructureIndex={selectedStructureIdx}
-                        onSelectStructure={setSelectedStructureIdx}
-                        focusRequest={focusRequest}
-                        compact
-                      />
-                      <Lightbox2D
-                        croppedImageB64={prediction.cropped_image_b64}
-                        unetMaskB64={prediction.unet_mask_b64}
-                        localizationSource={prediction.spatial_json.localization_source}
-                        fallbackTargetClass={prediction.spatial_json.fallback_target_class}
-                        maskAreaPct={prediction.spatial_json.mask_area_pct_of_crop}
-                        explain={activeExplain}
-                        explainLoading={explainLoading}
-                        explainError={explainError}
-                        targetClass={explainTargetClass}
-                        onTargetClassChange={(cls) => setExplainTargetClass(cls)}
-                        predictedClassLabel={CLASS_LABELS_FR[prediction.vit.predicted_class]}
-                        compact
-                      />
-                    </div>
-                    {renderAnatomyPanel()}
-                    <ModelCompare
-                      vit={prediction.vit}
-                      resnet={prediction.resnet}
-                      agreement={prediction.agreement}
-                      needsReview={prediction.needs_review}
-                      reviewReasons={prediction.review_reasons}
-                      groundTruth={effectiveGroundTruth}
-                      blindMode={blindMode}
-                      revealTruth={revealedTruth !== null}
-                      thresholds={health?.calibrated_thresholds ?? DEFAULT_THRESHOLDS}
-                    />
                   </>
                 )}
               </div>
@@ -1310,7 +1214,7 @@ export default function App() {
     if (!prediction || !annotation) return null;
 
     return (
-      <section className="panel-card anatomy-card" aria-label="Synthèse anatomique 3D">
+      <section className="panel-card anatomy-card" aria-label="Synthèse anatomique 3D (ajout)">
         <div className="panel-head-row">
           <div>
             <h3>
@@ -1337,28 +1241,8 @@ export default function App() {
             >
               {PROJECTION_QUALITY_LABELS_FR[annotation.projection_quality]}
             </span>
-            {prediction.agreement ? (
-              <span className="status-chip chip-ok">
-                <CheckCircle2 size={13} aria-hidden="true" />
-                ViT / ResNet d&apos;accord
-              </span>
-            ) : (
-              <span className="status-chip chip-warn">
-                <AlertTriangle size={13} aria-hidden="true" />
-                Désaccord · revue recommandée
-              </span>
-            )}
           </div>
         </div>
-
-        {prediction.review_reasons.length > 0 && (
-          <div className="inline-warn" role="note">
-            <AlertTriangle size={15} aria-hidden="true" />
-            <span>
-              <strong>Revue humaine :</strong> {prediction.review_reasons.join(" · ")}
-            </span>
-          </div>
-        )}
 
         {annotation.fallback_reason && (
           <div className="inline-warn">

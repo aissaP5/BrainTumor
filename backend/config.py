@@ -15,14 +15,16 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env", override=False)
 
-DIAGNOSTIC_CLASSES: tuple[str, ...] = ("glioma", "meningioma", "notumor", "pituitary")
+# CRITIQUE : ordre exact des sorties de tumor_vit_base_best.pt (brisc_cls_split_clean.csv)
+# 0: glioma | 1: meningioma | 2: pituitary | 3: no_tumor (normalisé en "notumor")
+DIAGNOSTIC_CLASSES: tuple[str, ...] = ("glioma", "meningioma", "pituitary", "notumor")
 PLANE_CLASSES: tuple[str, ...] = ("axial", "coronal", "sagittal")
 
 CLASS_LABELS_FR: dict[str, str] = {
     "glioma": "Gliome",
     "meningioma": "Méningiome",
-    "notumor": "Sain (sans tumeur)",
     "pituitary": "Adénome hypophysaire",
+    "notumor": "Sain (sans tumeur)",
 }
 
 PLANE_LABELS_FR: dict[str, str] = {
@@ -41,16 +43,13 @@ ALLOWED_PIL_FORMATS: frozenset[str] = frozenset({"PNG", "JPEG", "BMP", "TIFF", "
 MAX_IMAGE_SIDE: int = 8192
 MAX_IMAGE_PIXELS: int = 25_000_000
 
-# Seuils de triage binaire (1 - P(notumor)) — provenances explicitement documentées.
-# NOTE : sans fichier de prédictions validation (val_predictions.csv), ces seuils issus du
-# rapport antérieur sont signalés comme « non re-validés localement » dans l'API et l'UI.
+# Seuils de triage binaire (1 - P(notumor)) issus de artifacts/brisc_unified_metrics.json
 CALIBRATED_STANDARD_THRESHOLD: float = 0.50
-CALIBRATED_RESNET_THRESHOLD: float = 0.3572
-CALIBRATED_RESNET_EXACT_THRESHOLD: float = 0.3571646809577942
-CALIBRATED_VIT_THRESHOLD: float = 0.6930
+CALIBRATED_VIT_THRESHOLD: float = 0.78567
 THRESHOLDS_PROVENANCE_NOTE: str = (
-    "Seuils ResNet50 (0,3572) et ViT-Base (0,6930) repris du rapport académique antérieur "
-    "(non re-calibrés localement faute de val_predictions.csv)."
+    "Seuil ViT-Base calibré (0,7857) issu de brisc_unified_metrics.json "
+    "(suite unifiée BRISC 2025 ; sensibilité test 0,9957, spécificité 1,0000 ; "
+    "à 0,50 : sensibilité 1,0000, spécificité 1,0000)."
 )
 
 # Limites unifiées du rayon tumoral 3D (mètres) — source de vérité partagée prompt/Pydantic/mapper
@@ -58,7 +57,7 @@ TUMOR_RADIUS_MIN: float = 0.007
 TUMOR_RADIUS_MAX: float = 0.024
 
 DEFAULT_BRISC_DRIVE_URL: str = (
-    "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd"
+    "https://drive.google.com/drive/folders/1doZMnb3Ln1p7pp0BupwabM8NDnCsjzAO?usp=drive_link"
 )
 
 ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
@@ -121,7 +120,6 @@ class Settings:
     artifacts_dir: Path
     artifacts_manifest_path: Path
     vit_checkpoint: Path
-    resnet_checkpoint: Path
     plane_checkpoint: Path
     unet_checkpoint: Path
     brisc_metrics_path: Path
@@ -158,11 +156,10 @@ def get_settings() -> Settings:
         project_root=PROJECT_ROOT,
         artifacts_dir=artifacts_dir,
         artifacts_manifest_path=artifacts_dir / "artifacts_manifest.json",
-        vit_checkpoint=artifacts_dir / "vit_base_best.pt",
-        resnet_checkpoint=artifacts_dir / "resnet50_best.pt",
+        vit_checkpoint=artifacts_dir / "tumor_vit_base_best.pt",
         plane_checkpoint=artifacts_dir / "plane_resnet50_best.pt",
         unet_checkpoint=artifacts_dir / "tumor_unet_best.pt",
-        brisc_metrics_path=artifacts_dir / "brisc_metrics.json",
+        brisc_metrics_path=artifacts_dir / "brisc_unified_metrics.json",
         brain_glb_path=artifacts_dir / "human_brain.glb",
         demo_samples_dir=demo_samples_dir,
         demo_manifest_path=demo_samples_dir / "manifest.json",

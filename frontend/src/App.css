@@ -2258,3 +2258,206 @@ code {
     padding: 0;
   }
 }
+
+/* --- Classification-first UI (BRISC 2025 unified suite) --- */
+.cls-primary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cls-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, #f3fafb 0%, #ffffff 100%);
+  border: 1px solid var(--border-hairline);
+}
+
+.cls-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cls-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.cls-verdict-row {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.cls-verdict-title {
+  margin: 0;
+  font-size: 1.85rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--navy);
+}
+
+.cls-verdict-score {
+  font-size: 1.65rem;
+  font-weight: 800;
+}
+
+.verdict-ok {
+  color: var(--teal);
+}
+
+.verdict-tumor {
+  color: var(--danger-ink);
+}
+
+.addon-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--navy);
+  text-align: left;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.addon-jump-btn:hover {
+  border-color: var(--teal);
+  background: var(--teal-tint);
+}
+
+.addon-jump-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.addon-jump-copy strong {
+  font-size: 0.8rem;
+  color: var(--navy);
+}
+
+.addon-jump-copy span {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.cls-body-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(240px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.prob-track-lg {
+  height: 14px;
+}
+
+.cls-mri-preview-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cls-mri-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-width: 280px;
+  margin: 0 auto;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-stage-dark);
+}
+
+.cls-mri-img,
+.cls-mri-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.cls-mri-overlay {
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.tab-addon-tag {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(13, 115, 119, 0.14);
+  color: var(--teal-dark);
+}
+
+.view-tab-active .tab-addon-tag {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.addon-notice-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.addon-orientation-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.addon-orientation-strip > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.addon-orientation-strip span {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.addon-orientation-strip strong {
+  font-size: 0.86rem;
+  color: var(--navy);
+}
+
+@media (max-width: 900px) {
+  .cls-body-grid {
+    grid-template-columns: 1fr;
+  }
+}

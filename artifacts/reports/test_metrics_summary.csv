@@ -1,3 +1,0 @@
-model,accuracy_4way,precision_macro,recall_macro,f1_macro,f1_weighted,binary_roc_auc,binary_pr_auc,binary_brier,binary_ece_10bins,sens_at_0_50,spec_at_0_50,ref_threshold,sens_at_ref,spec_at_ref
-vit_base,0.9891,0.9905,0.9889,0.9897,0.9891,1.0,1.0,0.0024,0.021,1.0,0.9905,0.693,1.0,0.9905
-resnet50,0.9703,0.9709,0.9736,0.972,0.9703,0.9999,1.0,0.0052,0.0313,0.9962,0.9953,0.3572,0.9975,0.9858

@@ -22,6 +22,7 @@ class ManifestEntry:
     filename: str
     category: str
     ground_truth: DiagnosticClass
+    plane_code: str | None
     file_path: Path
 
 
@@ -60,6 +61,10 @@ class GalleryIndex:
             filename = str(item.get("filename", "")).strip()
             category = str(item.get("category", "clean")).strip() or "clean"
             gt = str(item.get("ground_truth", "")).strip().lower()
+            if gt == "no_tumor":
+                gt = "notumor"
+            plane_code_raw = item.get("plane_code")
+            plane_code = str(plane_code_raw).strip().lower() if isinstance(plane_code_raw, str) and plane_code_raw.strip() else None
 
             if not SAFE_ID_RE.match(sample_id) or not filename:
                 continue
@@ -77,6 +82,7 @@ class GalleryIndex:
                 filename=filename,
                 category=category,
                 ground_truth=gt,  # type: ignore[arg-type]
+                plane_code=plane_code,
                 file_path=resolved,
             )
             loaded.append(entry)
@@ -97,6 +103,7 @@ class GalleryIndex:
                 filename=entry.filename if include_truth else f"coupe_{entry.sample_id}.jpg",
                 category=entry.category if include_truth else None,
                 ground_truth=entry.ground_truth if include_truth else None,
+                plane_code=entry.plane_code if include_truth else None,
                 thumbnail_url=f"/api/samples/{entry.sample_id}/image",
             )
             for entry in self._entries

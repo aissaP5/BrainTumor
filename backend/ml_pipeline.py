@@ -1,32 +1,26 @@
-"""Pipeline ML hors ligne : chargement weights_only=True, sécurité image, cascade 3 niveaux et LRU."""
+"""Pipeline ML sécurisé pour la suite unifiée BRISC 2025 (ViT-Base principal + ajouts)."""
 
 from __future__ import annotations
 
+import collections
 import io
 import json
 import logging
 import threading
 import time
 import uuid
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 import cv2
 import numpy as np
-import segmentation_models_pytorch as smp
-import timm
 import torch
 import torch.nn as nn
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from backend.anatomy_mapper import build_anatomical_hints
-from backend.artifact_manifest import (
-    ArtifactSpec,
-    load_artifact_manifest,
-    verify_artifact_file,
-)
+from backend.artifact_manifest import ArtifactSpec, load_artifact_manifest, verify_artifact_file
 from backend.config import (
     ALLOWED_PIL_FORMATS,
     DIAGNOSTIC_CLASSES,
@@ -41,7 +35,6 @@ from backend.config import (
 )
 from backend.explainability import (
     EXPLAIN_LOCK,
-    compute_resnet_gradcam_unlocked,
     compute_vit_attention_rollout_unlocked,
     compute_vit_token_gradcam_unlocked,
     encode_heatmap_rgba_b64,
@@ -61,7 +54,6 @@ from backend.schemas import (
 
 logger = logging.getLogger(__name__)
 
-# Plafond global Pillow contre les bombes de décompression
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
@@ -88,7 +80,6 @@ class CachedInference:
     cropped_image_b64: str
     unet_mask_b64: str | None
     vit_pred_idx: int
-    resnet_pred_idx: int
     spatial_json: SpatialJSON
     explanations: dict[int, ExplainResponse] = field(default_factory=dict)
 
@@ -179,16 +170,12 @@ def decode_image_bytes(
                 arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
                 vmin = float(arr.min())
                 vmax = float(arr.max())
-                if vmax - vmin > 1e-6:
-                    norm = (arr - vmin) / (vmax - vmin) * 255.0
-                else:
-                    norm = np.zeros_like(arr)
+                norm = (arr - vmin) / (vmax - vmin) * 255.0 if vmax - vmin > 1e-6 else np.zeros_like(arr)
                 gray_u8 = np.clip(norm, 0, 255).astype(np.uint8)
-                rgb_img = Image.fromarray(gray_u8, mode="L").convert("RGB")
+                rgb_img = Image.fromarray(gray_u8).convert("RGB")
             elif mode in ("RGBA", "LA"):
                 base = Image.new("RGB", img.size, (0, 0, 0))
-                alpha = img.split()[-1]
-                base.paste(img.convert("RGB"), mask=alpha)
+                base.paste(img.convert("RGB"), mask=img.split()[-1])
                 rgb_img = base
             elif mode == "P":
                 rgba = img.convert("RGBA")
@@ -210,7 +197,7 @@ def decode_image_bytes(
 
 
 def crop_black_borders(img_rgb: np.ndarray, threshold: int = 12, margin: int = 4) -> np.ndarray:
-    """Recadre les bordures noires inutiles (seuil=12, marge=4, gardes anti-boîte vide/minuscule)."""
+    """Recadre les bordures noires inutiles (utilisé pour la branche BRISC orientation/segmentation)."""
     gray = img_rgb.mean(axis=2)
     fg = gray > float(threshold)
     if float(fg.mean()) < 0.02:
@@ -219,21 +206,20 @@ def crop_black_borders(img_rgb: np.ndarray, threshold: int = 12, margin: int = 4
     ys, xs = np.where(fg)
     h_img, w_img = img_rgb.shape[:2]
     y0 = max(0, int(ys.min()) - margin)
-    y1 = min(h_img, int(ys.max()) + 1 + margin)
+    y1 = min(h_img, int(ys.max()) + margin + 1)
     x0 = max(0, int(xs.min()) - margin)
-    x1 = min(w_img, int(xs.max()) + 1 + margin)
-
-    if (y1 - y0) < 32 or (x1 - x0) < 32:
+    x1 = min(w_img, int(xs.max()) + margin + 1)
+    if (y1 - y0) < 16 or (x1 - x0) < 16:
         return img_rgb
-    return img_rgb[y0:y1, x0:x1].copy()
+    return img_rgb[y0:y1, x0:x1]
 
 
 def letterbox_rgb(img_rgb: np.ndarray, size: int = IMAGE_SIZE) -> tuple[np.ndarray, LetterboxMeta]:
-    """Redimensionne avec conservation stricte du ratio H/W sur canevas noir carré."""
+    """Redimensionne en préservant le ratio d'aspect avec padding noir centré."""
     h, w = img_rgb.shape[:2]
-    scale = min(size / float(h), size / float(w))
-    new_w = max(1, int(round(w * scale)))
-    new_h = max(1, int(round(h * scale)))
+    scale = min(float(size) / float(w), float(size) / float(h))
+    new_w = max(1, min(size, int(round(w * scale))))
+    new_h = max(1, min(size, int(round(h * scale))))
     interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
     try:
         resized = cv2.resize(img_rgb, (new_w, new_h), interpolation=interp)
@@ -244,90 +230,80 @@ def letterbox_rgb(img_rgb: np.ndarray, size: int = IMAGE_SIZE) -> tuple[np.ndarr
     pad_x = (size - new_w) // 2
     pad_y = (size - new_h) // 2
     canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
-
     meta = LetterboxMeta(
-        crop_h=int(h),
-        crop_w=int(w),
-        new_h=int(new_h),
-        new_w=int(new_w),
-        pad_x=int(pad_x),
-        pad_y=int(pad_y),
-        scale=float(scale),
-        aspect_ratio_hw=float(h) / float(max(1, w)),
+        crop_h=h,
+        crop_w=w,
+        new_h=new_h,
+        new_w=new_w,
+        pad_x=pad_x,
+        pad_y=pad_y,
+        scale=scale,
+        aspect_ratio_hw=float(h) / max(1.0, float(w)),
     )
     return canvas, meta
 
 
 def rgb_to_imagenet_tensor(img_rgb: np.ndarray) -> torch.Tensor:
-    """Convertit un tableau RGB uint8 (H, W, 3) en tenseur (1, 3, H, W) normalisé ImageNet."""
+    """Convertit RGB uint8 (H,W,3) en tenseur float32 normalisé ImageNet (1,3,H,W)."""
     arr = img_rgb.astype(np.float32) / 255.0
     mean = np.array(IMAGENET_MEAN, dtype=np.float32)
     std = np.array(IMAGENET_STD, dtype=np.float32)
     norm = (arr - mean) / std
-    return torch.from_numpy(norm).permute(2, 0, 1).unsqueeze(0).contiguous()
+    return torch.from_numpy(np.transpose(norm, (2, 0, 1)).copy()).unsqueeze(0)
 
 
 def extract_largest_component(
     binary_mask: np.ndarray,
     min_area_pct: float = 0.15,
 ) -> tuple[np.ndarray, float, list[float], list[float]] | None:
-    """Extrait la plus grande composante 8-connexe et ses métriques normalisées."""
+    """Extrait la plus grande composante connexe si son aire dépasse min_area_pct."""
     mask_u8 = (binary_mask > 0).astype(np.uint8)
-    h, w = mask_u8.shape
-    total_px = max(1, h * w)
-    if int(mask_u8.sum()) == 0:
+    total_px = float(mask_u8.size)
+    if total_px <= 0.0 or int(mask_u8.sum()) == 0:
         return None
 
-    try:
-        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask_u8, connectivity=8)
-    except cv2.error as exc:
-        logger.warning("connectedComponentsWithStats a échoué : %s", exc)
-        return None
-
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask_u8, connectivity=8)
     if num_labels <= 1:
         return None
 
-    areas = stats[1:, cv2.CC_STAT_AREA]
-    best_idx = int(np.argmax(areas)) + 1
-    best_area = int(stats[best_idx, cv2.CC_STAT_AREA])
-    area_pct = 100.0 * float(best_area) / float(total_px)
+    best_idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    best_area = float(stats[best_idx, cv2.CC_STAT_AREA])
+    area_pct = (best_area / total_px) * 100.0
     if area_pct < min_area_pct:
         return None
 
-    comp_mask = (labels == best_idx).astype(np.uint8)
-    cx_px = float(centroids[best_idx][0])
-    cy_px = float(centroids[best_idx][1])
-    x0 = float(stats[best_idx, cv2.CC_STAT_LEFT])
-    y0 = float(stats[best_idx, cv2.CC_STAT_TOP])
-    bw = float(stats[best_idx, cv2.CC_STAT_WIDTH])
-    bh = float(stats[best_idx, cv2.CC_STAT_HEIGHT])
+    x0 = int(stats[best_idx, cv2.CC_STAT_LEFT])
+    y0 = int(stats[best_idx, cv2.CC_STAT_TOP])
+    bw = int(stats[best_idx, cv2.CC_STAT_WIDTH])
+    bh = int(stats[best_idx, cv2.CC_STAT_HEIGHT])
+    cx, cy = centroids[best_idx]
 
-    centroid_norm = [
-        round(max(0.0, min(1.0, cx_px / float(max(1, w)))), 4),
-        round(max(0.0, min(1.0, cy_px / float(max(1, h)))), 4),
-    ]
+    h, w = mask_u8.shape
+    comp_mask = labels == best_idx
+    centroid_norm = [round(float(cx) / w, 4), round(float(cy) / h, 4)]
     bbox_norm = [
-        round(max(0.0, min(1.0, x0 / float(max(1, w)))), 4),
-        round(max(0.0, min(1.0, y0 / float(max(1, h)))), 4),
-        round(max(0.0, min(1.0, (x0 + bw) / float(max(1, w)))), 4),
-        round(max(0.0, min(1.0, (y0 + bh) / float(max(1, h)))), 4),
+        round(float(x0) / w, 4),
+        round(float(y0) / h, 4),
+        round(float(min(w, x0 + bw)) / w, 4),
+        round(float(min(h, y0 + bh)) / h, 4),
     ]
-    return comp_mask, round(area_pct, 3), centroid_norm, bbox_norm
+    return comp_mask, area_pct, centroid_norm, bbox_norm
 
 
 def _probs_to_model_pred(probs: np.ndarray, latency_ms: float) -> ModelPred:
-    pred_idx = int(np.argmax(probs))
-    pred_class: DiagnosticClass = DIAGNOSTIC_CLASSES[pred_idx]  # type: ignore[assignment]
+    probs_f = np.clip(probs.astype(np.float64), 0.0, 1.0)
+    pred_idx = int(np.argmax(probs_f))
+    pred_cls: DiagnosticClass = DIAGNOSTIC_CLASSES[pred_idx]  # type: ignore[assignment]
     prob_map: dict[DiagnosticClass, float] = {
-        DIAGNOSTIC_CLASSES[i]: round(float(probs[i]), 6)  # type: ignore[misc]
-        for i in range(len(DIAGNOSTIC_CLASSES))
+        cls_name: round(float(probs_f[idx]), 6)  # type: ignore[index]
+        for idx, cls_name in enumerate(DIAGNOSTIC_CLASSES)
     }
-    p_notumor = float(probs[DIAGNOSTIC_CLASSES.index("notumor")])
-    p_tumor = max(0.0, min(1.0, 1.0 - p_notumor))
+    notumor_idx = DIAGNOSTIC_CLASSES.index("notumor")
+    p_tumor = float(np.clip(1.0 - probs_f[notumor_idx], 0.0, 1.0))
     return ModelPred(
-        predicted_class=pred_class,
+        predicted_class=pred_cls,
         predicted_index=pred_idx,
-        confidence=round(float(probs[pred_idx]), 6),
+        confidence=round(float(probs_f[pred_idx]), 6),
         probabilities=prob_map,
         p_tumor=round(p_tumor, 6),
         latency_ms=round(max(0.0, latency_ms), 2),
@@ -335,106 +311,104 @@ def _probs_to_model_pred(probs: np.ndarray, latency_ms: float) -> ModelPred:
 
 
 class MLPipeline:
-    """Gestionnaire des 4 modèles PyTorch locaux et du cache LRU thread-safe."""
+    """Orchestre le chargement sécurisé et l'inférence de la suite unifiée BRISC 2025."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.device: str = select_device()
-        self.artifact_specs = load_artifact_manifest(settings.artifacts_manifest_path)
+        self.device = select_device()
         self.vit_model: nn.Module | None = None
-        self.resnet_model: nn.Module | None = None
         self.plane_model: nn.Module | None = None
         self.unet_model: nn.Module | None = None
         self.brisc_metrics: dict[str, Any] | None = None
         self.missing_artifacts: list[str] = []
+        self._manifest_specs = load_artifact_manifest(settings.artifacts_manifest_path)
 
-        self._cache: OrderedDict[str, CachedInference] = OrderedDict()
+        self._cache: collections.OrderedDict[str, CachedInference] = collections.OrderedDict()
         self._cache_lock = threading.Lock()
 
         self._load_all_models()
         self._load_brisc_metrics()
 
     def _load_all_models(self) -> None:
-        logger.info("Initialisation du pipeline PyTorch sécurisé (weights_only=True) sur '%s'.", self.device)
-        verify_sha = self.settings.verify_artifact_sha256
+        import segmentation_models_pytorch as smp
+        import timm
 
+        verify_sha = self.settings.verify_artifact_sha256
+        logger.info("Initialisation du pipeline BRISC unifié (weights_only=True) sur '%s'.", self.device)
+
+        # 1. Modèle principal requis : tumor_vit_base_best.pt (4 classes BRISC)
         try:
-            vit = timm.create_model("vit_base_patch16_224", pretrained=False, num_classes=4, drop_rate=0.1)
+            vit = timm.create_model("vit_base_patch16_224", pretrained=False, num_classes=4)
             self.vit_model = load_checkpoint_strict(
                 vit,
                 self.settings.vit_checkpoint,
                 self.device,
-                spec=self.artifact_specs.get("vit_base_best.pt"),
+                spec=self._manifest_specs.get(self.settings.vit_checkpoint.name),
                 verify_sha256=verify_sha,
             )
-            logger.info("ViT-Base chargé (weights_only=True, SHA-256 vérifié=%s) : %s", verify_sha, self.settings.vit_checkpoint.name)
+            logger.info(
+                "ViT-Base principal chargé (weights_only=True, SHA-256=%s) : %s",
+                verify_sha,
+                self.settings.vit_checkpoint.name,
+            )
         except Exception as exc:
-            logger.warning("ViT-Base indisponible (%s) : %s", self.settings.vit_checkpoint.name, exc)
             self.vit_model = None
-            self.missing_artifacts.append("vit_base_best.pt")
+            self.missing_artifacts.append(self.settings.vit_checkpoint.name)
+            logger.error("Échec chargement ViT-Base (%s) : %s", self.settings.vit_checkpoint.name, exc)
 
+        # 2. Ajout optionnel orientation : plane_resnet50_best.pt
         try:
-            resnet = timm.create_model("resnet50", pretrained=False, num_classes=4, drop_rate=0.2)
-            self.resnet_model = load_checkpoint_strict(
-                resnet,
-                self.settings.resnet_checkpoint,
-                self.device,
-                spec=self.artifact_specs.get("resnet50_best.pt"),
-                verify_sha256=verify_sha,
-            )
-            logger.info("ResNet50 chargé (weights_only=True, SHA-256 vérifié=%s) : %s", verify_sha, self.settings.resnet_checkpoint.name)
-        except Exception as exc:
-            logger.warning("ResNet50 indisponible (%s) : %s", self.settings.resnet_checkpoint.name, exc)
-            self.resnet_model = None
-            self.missing_artifacts.append("resnet50_best.pt")
-
-        try:
-            plane = timm.create_model("resnet50", pretrained=False, num_classes=3, drop_rate=0.2)
+            plane = timm.create_model("resnet50", pretrained=False, num_classes=3)
             self.plane_model = load_checkpoint_strict(
                 plane,
                 self.settings.plane_checkpoint,
                 self.device,
-                spec=self.artifact_specs.get("plane_resnet50_best.pt"),
+                spec=self._manifest_specs.get(self.settings.plane_checkpoint.name),
                 verify_sha256=verify_sha,
             )
-            logger.info("BRISC plane_resnet50 chargé : %s", self.settings.plane_checkpoint.name)
+            logger.info("Ajout orientation chargé : %s", self.settings.plane_checkpoint.name)
         except Exception as exc:
-            logger.warning("BRISC plane_resnet50 indisponible (%s) : %s", self.settings.plane_checkpoint.name, exc)
             self.plane_model = None
-            self.missing_artifacts.append("plane_resnet50_best.pt")
+            self.missing_artifacts.append(self.settings.plane_checkpoint.name)
+            logger.warning("Ajout orientation indisponible (%s) : %s", self.settings.plane_checkpoint.name, exc)
 
+        # 3. Ajout optionnel segmentation : tumor_unet_best.pt
         try:
-            unet = smp.Unet(encoder_name="resnet34", encoder_weights=None, in_channels=3, classes=1)
+            unet = smp.Unet(
+                encoder_name="resnet34",
+                encoder_weights=None,
+                in_channels=3,
+                classes=1,
+            )
             self.unet_model = load_checkpoint_strict(
                 unet,
                 self.settings.unet_checkpoint,
                 self.device,
-                spec=self.artifact_specs.get("tumor_unet_best.pt"),
+                spec=self._manifest_specs.get(self.settings.unet_checkpoint.name),
                 verify_sha256=verify_sha,
             )
-            logger.info("BRISC tumor_unet chargé : %s", self.settings.unet_checkpoint.name)
+            logger.info("Ajout segmentation U-Net chargé : %s", self.settings.unet_checkpoint.name)
         except Exception as exc:
-            logger.warning("BRISC tumor_unet indisponible (%s) : %s", self.settings.unet_checkpoint.name, exc)
             self.unet_model = None
-            self.missing_artifacts.append("tumor_unet_best.pt")
+            self.missing_artifacts.append(self.settings.unet_checkpoint.name)
+            logger.warning("Ajout segmentation U-Net indisponible (%s) : %s", self.settings.unet_checkpoint.name, exc)
 
     def _load_brisc_metrics(self) -> None:
         path = self.settings.brisc_metrics_path
         if not path.is_file():
             self.brisc_metrics = None
-            self.missing_artifacts.append("brisc_metrics.json")
+            self.missing_artifacts.append(path.name)
             return
         try:
             parsed = json.loads(path.read_text(encoding="utf-8"))
             self.brisc_metrics = parsed if isinstance(parsed, dict) else None
         except Exception as exc:
-            logger.warning("Lecture brisc_metrics.json échouée : %s", exc)
+            logger.warning("Lecture %s échouée : %s", path.name, exc)
             self.brisc_metrics = None
 
     def models_loaded_status(self) -> ModelsLoaded:
         return ModelsLoaded(
-            vit_base=self.vit_model is not None,
-            resnet50=self.resnet_model is not None,
+            tumor_vit_base=self.vit_model is not None,
             plane_resnet50=self.plane_model is not None,
             tumor_unet=self.unet_model is not None,
         )
@@ -461,16 +435,11 @@ class MLPipeline:
         sample_id: str | None = None,
         ground_truth: DiagnosticClass | None = None,
     ) -> dict[str, Any]:
-        """Exécute le prétraitement, les 4 modèles (si présents) et la cascade de localisation cohérente."""
-        if self.vit_model is None or self.resnet_model is None:
-            missing = []
-            if self.vit_model is None:
-                missing.append("vit_base_best.pt")
-            if self.resnet_model is None:
-                missing.append("resnet50_best.pt")
+        """Classification principale ViT-Base (direct_raw 224×224) + ajouts orientation/segmentation."""
+        if self.vit_model is None:
             raise RuntimeError(
-                f"Modèles de diagnostic absents ou invalides dans artifacts/ : {', '.join(missing)}. "
-                "Placez les checkpoints valides vérifiés dans artifacts/."
+                f"Modèle principal absent ou invalide dans artifacts/ : {self.settings.vit_checkpoint.name}. "
+                "Placez le checkpoint vérifié dans artifacts/."
             )
 
         rgb = decode_image_bytes(
@@ -479,16 +448,18 @@ class MLPipeline:
             max_side=self.settings.max_image_side,
             max_pixels=self.settings.max_image_pixels,
         )
-        cropped = crop_black_borders(rgb, threshold=12, margin=4)
 
+        # Branche principale ViT-Base (parité vérifiée : 40/40 en direct_raw 224×224 sur BRISC test)
         try:
-            diag_rgb = cv2.resize(cropped, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
+            diag_rgb = cv2.resize(rgb, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LINEAR)
         except cv2.error as exc:
             raise ValueError(f"Échec du redimensionnement diagnostique : {exc}") from exc
 
         diag_tensor_cpu = rgb_to_imagenet_tensor(diag_rgb)
         cropped_image_b64 = encode_rgb_png_b64(diag_rgb)
 
+        # Branche ajout orientation/segmentation BRISC (letterbox préservant le ratio)
+        cropped = crop_black_borders(rgb, threshold=12, margin=4)
         lb_rgb, lb_meta = letterbox_rgb(cropped, size=IMAGE_SIZE)
         lb_tensor_cpu = rgb_to_imagenet_tensor(lb_rgb)
 
@@ -501,11 +472,6 @@ class MLPipeline:
                 vit_logits = self.vit_model(diag_dev)
                 vit_probs = torch.softmax(vit_logits.float(), dim=1)[0].cpu().numpy()
                 vit_latency_ms = (time.perf_counter() - t0) * 1000.0
-
-                t1 = time.perf_counter()
-                resnet_logits = self.resnet_model(diag_dev)
-                resnet_probs = torch.softmax(resnet_logits.float(), dim=1)[0].cpu().numpy()
-                resnet_latency_ms = (time.perf_counter() - t1) * 1000.0
 
                 plane_available = self.plane_model is not None
                 plane_probs: np.ndarray | None = None
@@ -523,9 +489,7 @@ class MLPipeline:
                     ]
 
             vit_pred = _probs_to_model_pred(vit_probs, vit_latency_ms)
-            resnet_pred = _probs_to_model_pred(resnet_probs, resnet_latency_ms)
 
-            # Ne JAMAIS inventer un plan axial à 100% si plane_resnet50 est absent !
             if plane_available and plane_probs is not None:
                 plane_idx = int(np.argmax(plane_probs))
                 plane_name: PlaneClass = PLANE_CLASSES[plane_idx]  # type: ignore[assignment]
@@ -543,68 +507,51 @@ class MLPipeline:
                 p_vertical = None
                 aspect_orientation = "unknown"
 
-            # Déclenchement localisation tenant compte des DEUX modèles
             vit_tumor = vit_pred.predicted_class != "notumor"
-            resnet_tumor = resnet_pred.predicted_class != "notumor"
-            if vit_tumor and resnet_tumor:
-                loc_trigger: LocalizationTrigger = "both_tumor"
-            elif vit_tumor:
-                loc_trigger = "vit_only"
-            elif resnet_tumor:
-                loc_trigger = "resnet_only"
-            else:
-                loc_trigger = "none"
+            loc_trigger: LocalizationTrigger = "tumor_predicted" if vit_tumor else "none"
 
             tumor_detected = False
             loc_source: LocalizationSource = "none"
             loc_reliable = False
-            fallback_model_source: Literal["resnet50"] | None = None
+            fallback_model_source: Literal["vit_base"] | None = None
             fallback_target_class: DiagnosticClass | None = None
             centroid_norm: list[float] | None = None
             bbox_norm: list[float] | None = None
             area_pct = 0.0
             unet_mask_b64: str | None = None
 
-            if loc_trigger != "none":
+            if vit_tumor:
                 accepted: tuple[np.ndarray, float, list[float], list[float]] | None = None
 
-                # Niveau 1 : U-Net @ 0.50
                 if unpadded_prob is not None:
                     accepted = extract_largest_component(unpadded_prob >= 0.50, min_area_pct=0.15)
                     if accepted is not None:
                         loc_source = "unet_0.50"
                         loc_reliable = True
 
-                # Niveau 2 : U-Net @ 0.20
                 if accepted is None and unpadded_prob is not None:
                     accepted = extract_largest_component(unpadded_prob >= 0.20, min_area_pct=0.15)
                     if accepted is not None:
                         loc_source = "unet_0.20"
                         loc_reliable = True
 
-                # Niveau 3 : Repli Grad-CAM ResNet50 UNIQUEMENT pour la propre classe tumorale de ResNet50
-                # (jamais pour la classe prédite par ViT si ResNet50 ne la prédit pas !)
-                if accepted is None and resnet_tumor and self.resnet_model is not None:
+                # Repli Token Grad-CAM ViT-Base (uniquement pour la propre classe tumorale ViT)
+                if accepted is None and self.vit_model is not None:
                     try:
-                        cam_224 = compute_resnet_gradcam_unlocked(
-                            self.resnet_model,
+                        cam_224 = compute_vit_token_gradcam_unlocked(
+                            self.vit_model,
                             diag_tensor_cpu,
-                            resnet_pred.predicted_index,
+                            vit_pred.predicted_index,
                             self.device,
                         )
-                        cam_crop = cv2.resize(
-                            cam_224,
-                            (lb_meta.new_w, lb_meta.new_h),
-                            interpolation=cv2.INTER_LINEAR,
-                        )
-                        accepted = extract_largest_component(cam_crop > 0.65, min_area_pct=0.05)
+                        accepted = extract_largest_component(cam_224 > 0.65, min_area_pct=0.05)
                         if accepted is not None:
-                            loc_source = "resnet_gradcam_fallback"
+                            loc_source = "vit_gradcam_fallback"
                             loc_reliable = False
-                            fallback_model_source = "resnet50"
-                            fallback_target_class = resnet_pred.predicted_class
+                            fallback_model_source = "vit_base"
+                            fallback_target_class = vit_pred.predicted_class
                     except Exception as exc:
-                        logger.warning("Repli Grad-CAM ResNet50 échoué : %s", exc)
+                        logger.warning("Repli Token Grad-CAM ViT-Base échoué : %s", exc)
 
                 if accepted is not None:
                     comp_mask_crop, area_pct, centroid_norm, bbox_norm = accepted
@@ -616,20 +563,17 @@ class MLPipeline:
                     )
                     unet_mask_b64 = encode_mask_rgba_b64(
                         mask_224,
-                        is_fallback=(loc_source == "resnet_gradcam_fallback"),
+                        is_fallback=(loc_source == "vit_gradcam_fallback"),
                     )
 
-        agreement = vit_pred.predicted_class == resnet_pred.predicted_class
         review_reasons: list[str] = []
-        if not agreement:
-            review_reasons.append("Désaccord entre ViT-Base et ResNet50")
-        if vit_pred.confidence < 0.85 or resnet_pred.confidence < 0.85:
-            review_reasons.append("Confiance softmax < 85 % sur au moins un modèle")
+        if vit_pred.confidence < 0.85:
+            review_reasons.append("Confiance softmax modérée (< 85 %)")
         if not plane_available:
-            review_reasons.append("Plan de coupe inconnu (plane_resnet50 absent)")
-        if loc_source == "resnet_gradcam_fallback":
-            review_reasons.append("Localisation approximative par Grad-CAM (≠ segmentation U-Net)")
-        elif loc_trigger != "none" and not tumor_detected:
+            review_reasons.append("Orientation inconnue (plane_resnet50 absent — ajout optionnel)")
+        if loc_source == "vit_gradcam_fallback":
+            review_reasons.append("Localisation approximative par Token Grad-CAM ViT (≠ segmentation U-Net)")
+        elif vit_tumor and not tumor_detected:
             review_reasons.append("Aucune localisation spatiale fiable extraite")
 
         needs_review = bool(review_reasons)
@@ -638,9 +582,6 @@ class MLPipeline:
         spatial_json = SpatialJSON(
             tumor_class=vit_pred.predicted_class,
             vit_confidence=round(vit_pred.confidence, 4),
-            resnet_class=resnet_pred.predicted_class,
-            resnet_confidence=round(resnet_pred.confidence, 4),
-            models_agree=agreement,
             plane=plane_name,
             plane_available=plane_available,
             plane_confidence=round(plane_conf, 4),
@@ -670,7 +611,6 @@ class MLPipeline:
             cropped_image_b64=cropped_image_b64,
             unet_mask_b64=unet_mask_b64,
             vit_pred_idx=vit_pred.predicted_index,
-            resnet_pred_idx=resnet_pred.predicted_index,
             spatial_json=spatial_json,
         )
         self._store_cache(entry)
@@ -683,16 +623,14 @@ class MLPipeline:
             "ground_truth": ground_truth,
             "cropped_image_b64": cropped_image_b64,
             "unet_mask_b64": unet_mask_b64,
-            "agreement": agreement,
             "needs_review": needs_review,
             "review_reasons": review_reasons,
             "vit": vit_pred,
-            "resnet": resnet_pred,
             "spatial_json": spatial_json,
         }
 
     def run_explain(self, cache_key: str, target_class: int | None = None) -> ExplainResponse:
-        """Génère Grad-CAM ResNet50, Token Grad-CAM ViT et Attention Rollout avec traçabilité de classe."""
+        """Génère Token Grad-CAM ViT-Base et Attention Rollout avec traçabilité de classe."""
         entry = self.get_cached(cache_key)
         if entry is None:
             raise KeyError("Entrée expirée ou introuvable dans le cache. Relancez une analyse.")
@@ -708,40 +646,18 @@ class MLPipeline:
 
         warnings: list[str] = []
         matches_vit = cls_idx == entry.vit_pred_idx
-        matches_resnet = cls_idx == entry.resnet_pred_idx
         cls_name: DiagnosticClass = DIAGNOSTIC_CLASSES[cls_idx]  # type: ignore[assignment]
         vit_cls_name: DiagnosticClass = DIAGNOSTIC_CLASSES[entry.vit_pred_idx]  # type: ignore[assignment]
-        resnet_cls_name: DiagnosticClass = DIAGNOSTIC_CLASSES[entry.resnet_pred_idx]  # type: ignore[assignment]
 
         if not matches_vit:
             warnings.append(
                 f"La classe expliquée ({cls_name}) diffère de la prédiction ViT-Base ({vit_cls_name})."
             )
-        if not matches_resnet:
-            warnings.append(
-                f"La classe expliquée ({cls_name}) diffère de la prédiction ResNet50 ({resnet_cls_name})."
-            )
 
-        resnet_b64: str | None = None
         vit_b64: str | None = None
         rollout_b64: str | None = None
 
         with EXPLAIN_LOCK:
-            if self.resnet_model is not None:
-                try:
-                    rcam = compute_resnet_gradcam_unlocked(
-                        self.resnet_model,
-                        entry.diag_tensor_cpu,
-                        cls_idx,
-                        self.device,
-                    )
-                    resnet_b64 = encode_heatmap_rgba_b64(rcam, cmap_name="inferno")
-                except Exception as exc:
-                    logger.warning("Grad-CAM ResNet50 échoué : %s", exc)
-                    warnings.append("Grad-CAM ResNet50 indisponible pour cette coupe.")
-            else:
-                warnings.append("Modèle ResNet50 non chargé.")
-
             if self.vit_model is not None:
                 try:
                     vcam = compute_vit_token_gradcam_unlocked(
@@ -766,16 +682,13 @@ class MLPipeline:
                     logger.warning("Attention Rollout ViT échoué : %s", exc)
                     warnings.append("Attention Rollout ViT-Base indisponible pour cette coupe.")
             else:
-                warnings.append("Modèle ViT-Base non chargé.")
+                warnings.append("Modèle ViT-Base principal non chargé.")
 
         response = ExplainResponse(
             target_class_index=cls_idx,
             target_class_name=cls_name,
             vit_predicted_class=vit_cls_name,
-            resnet_predicted_class=resnet_cls_name,
             target_matches_vit=matches_vit,
-            target_matches_resnet=matches_resnet,
-            resnet_gradcam_b64=resnet_b64,
             vit_gradcam_b64=vit_b64,
             vit_attention_rollout_b64=rollout_b64,
             rollout_is_class_agnostic=True,

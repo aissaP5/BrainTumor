@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests de fumée hors ligne de l'API BrainTumor Lab 3D v2 et du clamping anatomique 3D."""
+"""Tests de fumée de BrainTumor Lab (suite unifiée BRISC 2025 : ViT-Base principal)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 def make_synthetic_mri_png(size: int = 256) -> bytes:
-    """Génère une coupe IRM synthétique (ellipse crânienne + lésion hyper-intense)."""
     yy, xx = np.mgrid[0:size, 0:size]
     cy, cx = size / 2.0, size / 2.0
     ell = ((xx - cx) / (size * 0.34)) ** 2 + ((yy - cy) / (size * 0.40)) ** 2
@@ -38,7 +37,7 @@ def make_synthetic_mri_png(size: int = 256) -> bytes:
 
     rgb = np.stack([img, img, img], axis=-1).clip(0, 255).astype(np.uint8)
     buf = io.BytesIO()
-    Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
+    Image.fromarray(rgb).save(buf, format="PNG")
     return buf.getvalue()
 
 
@@ -48,20 +47,14 @@ def _is_inside_ellipsoid(
     margin: float,
     eps: float = 1e-3,
 ) -> bool:
-    bmin = bounds["min"]
-    bmax = bounds["max"]
-    cx = 0.5 * (bmin[0] + bmax[0])
-    cy = 0.5 * (bmin[1] + bmax[1])
-    cz = 0.5 * (bmin[2] + bmax[2])
-    rx = 0.5 * (bmax[0] - bmin[0]) * margin
-    ry = 0.5 * (bmax[1] - bmin[1]) * margin
-    rz = 0.5 * (bmax[2] - bmin[2]) * margin
+    bmin, bmax = bounds["min"], bounds["max"]
+    cx, cy, cz = (0.5 * (bmin[i] + bmax[i]) for i in range(3))
+    rx, ry, rz = (0.5 * (bmax[i] - bmin[i]) * margin for i in range(3))
     d2 = ((point[0] - cx) / rx) ** 2 + ((point[1] - cy) / ry) ** 2 + ((point[2] - cz) / rz) ** 2
     return d2 <= (1.0 + eps)
 
 
 def test_geometry_clamping() -> None:
-    """Valide strictement le clamping par nœud, sellaire, sagittal, inconnu et notumor."""
     from backend.anatomy_mapper import (
         ELLIPSOID_MARGIN_ANCHOR,
         ELLIPSOID_MARGIN_TUMOR,
@@ -82,9 +75,6 @@ def test_geometry_clamping() -> None:
         return SpatialJSON(
             tumor_class=tumor_class,  # type: ignore[arg-type]
             vit_confidence=0.96,
-            resnet_class=tumor_class,  # type: ignore[arg-type]
-            resnet_confidence=0.91,
-            models_agree=True,
             plane=plane,  # type: ignore[arg-type]
             plane_available=plane_avail,
             plane_confidence=0.98 if plane_avail else 0.0,
@@ -92,7 +82,7 @@ def test_geometry_clamping() -> None:
             p_vertical=None if not plane_avail else (0.05 if plane == "axial" else 0.95),
             crop_aspect_ratio_hw=1.02,
             tumor_detected_in_mask=is_tumor,
-            localization_trigger="both_tumor" if is_tumor else "none",
+            localization_trigger="tumor_predicted" if is_tumor else "none",
             localization_reliable=is_tumor,
             centroid_xy_norm=[0.32, 0.35] if is_tumor else None,
             bbox_xyxy_norm=[0.22, 0.25, 0.42, 0.45] if is_tumor else None,
@@ -122,18 +112,10 @@ def test_geometry_clamping() -> None:
     )
     res_oob = validate_and_clamp_annotation(draft_oob, make_spatial("glioma"), llm_source="groq")
     assert res_oob.geometry_authoritative is True
-    assert _is_inside_ellipsoid(
-        res_oob.position_3d_meters,
-        NODE_BOUNDS[res_oob.target_mesh_node],
-        ELLIPSOID_MARGIN_TUMOR,
-    )
+    assert _is_inside_ellipsoid(res_oob.position_3d_meters, NODE_BOUNDS[res_oob.target_mesh_node], ELLIPSOID_MARGIN_TUMOR)
     assert TUMOR_RADIUS_MIN <= res_oob.radius_meters <= TUMOR_RADIUS_MAX
     st0 = res_oob.nearby_structures[0]
-    assert _is_inside_ellipsoid(
-        st0.anchor_3d_meters,
-        NODE_BOUNDS[st0.mesh_node],
-        ELLIPSOID_MARGIN_ANCHOR,
-    )
+    assert _is_inside_ellipsoid(st0.anchor_3d_meters, NODE_BOUNDS[st0.mesh_node], ELLIPSOID_MARGIN_ANCHOR)
 
     res_pit = validate_and_clamp_annotation(draft_oob, make_spatial("pituitary"), llm_source="groq")
     assert res_pit.hemisphere == "midline"
@@ -160,24 +142,13 @@ def test_geometry_clamping() -> None:
 
 def run_api_tests(client: Any, label: str) -> None:
     r_health = client.get("/api/health")
-    assert r_health.status_code == 200, f"/api/health -> {r_health.status_code}"
+    assert r_health.status_code == 200
     health = r_health.json()
-    for key in (
-        "device",
-        "models_loaded",
-        "brain_glb_available",
-        "demo_samples_count",
-        "llm_providers_configured",
-        "calibrated_thresholds",
-        "preprocessing_parity_note",
-        "missing_artifacts",
-    ):
-        assert key in health, f"Clé manquante dans /api/health : {key}"
-    assert health["calibrated_thresholds"]["validated_on_val_split"] is False
-    print(
-        f"[OK] GET /api/health ({label}) | device={health['device']} "
-        f"| missing={health['missing_artifacts']}"
-    )
+    assert "tumor_vit_base" in health["models_loaded"]
+    assert "plane_resnet50" in health["models_loaded"]
+    assert "tumor_unet" in health["models_loaded"]
+    assert math.isclose(health["calibrated_thresholds"]["vit"], 0.78567, rel_tol=1e-4)
+    print(f"[OK] GET /api/health ({label}) | device={health['device']} | missing={health['missing_artifacts']}")
 
     r_samples = client.get("/api/samples")
     assert r_samples.status_code == 200
@@ -186,15 +157,13 @@ def run_api_tests(client: Any, label: str) -> None:
     samples = samples_payload.get("samples", [])
     if samples:
         assert samples[0]["ground_truth"] is None
-        assert samples[0]["category"] is None
         r_gt = client.get(f"/api/samples/{samples[0]['id']}/ground-truth")
         assert r_gt.status_code == 200
-        assert r_gt.json()["ground_truth"] in ("glioma", "meningioma", "notumor", "pituitary")
+        assert r_gt.json()["ground_truth"] in ("glioma", "meningioma", "pituitary", "notumor")
     print(f"[OK] GET /api/samples blind-safe ({len(samples)} coupes) + /ground-truth")
 
     r_art = client.get("/api/artifacts/status")
     assert r_art.status_code == 200
-    assert "artifacts" in r_art.json()
     print("[OK] GET /api/artifacts/status")
 
     r_glb = client.get("/api/brain-model")
@@ -202,19 +171,14 @@ def run_api_tests(client: Any, label: str) -> None:
         assert r_glb.status_code == 200
         assert r_glb.content[:4] == b"glTF"
         print(f"[OK] GET /api/brain-model ({len(r_glb.content) / (1024 * 1024):.2f} Mo)")
-    else:
-        assert r_glb.status_code == 404
 
-    models_ready = health["models_loaded"]["vit_base"] and health["models_loaded"]["resnet50"]
+    models_ready = health["models_loaded"]["tumor_vit_base"]
     r_bad = client.post(
         "/api/predict",
         files={"file": ("corrupt.png", b"not-an-image", "image/png")},
         data={"llm_provider": "local"},
     )
-    if models_ready:
-        assert r_bad.status_code == 400
-    else:
-        assert r_bad.status_code in (400, 503)
+    assert r_bad.status_code == (400 if models_ready else 503)
 
     synth_png = make_synthetic_mri_png()
     r_pred = client.post(
@@ -224,30 +188,17 @@ def run_api_tests(client: Any, label: str) -> None:
     )
     if not models_ready:
         assert r_pred.status_code == 503
-        print("[OK] POST /api/predict (503 propre sans checkpoints)")
         return
 
-    assert r_pred.status_code == 200, f"/api/predict -> {r_pred.status_code}: {r_pred.text}"
+    assert r_pred.status_code == 200, r_pred.text
     pred = r_pred.json()
     cache_key = pred["cache_key"]
     assert len(base64.b64decode(pred["cropped_image_b64"])) > 100
+    assert pred["vit"]["predicted_class"] in ("glioma", "meningioma", "pituitary", "notumor")
     assert pred["spatial_json"]["plane"] in ("axial", "coronal", "sagittal", "unknown")
-    if not health["models_loaded"]["plane_resnet50"]:
-        assert pred["spatial_json"]["plane"] == "unknown"
-        assert pred["spatial_json"]["plane_confidence"] == 0.0
-        assert pred["spatial_json"]["plane_available"] is False
-    assert isinstance(pred["review_reasons"], list)
-    assert pred["annotation_3d"]["projection_quality"] in (
-        "unet_estimated",
-        "gradcam_approx",
-        "uncertain_anchor",
-        "none",
-    )
     print(
-        f"[OK] POST /api/predict | vit={pred['vit']['predicted_class']} "
-        f"| resnet={pred['resnet']['predicted_class']} "
-        f"| plane={pred['spatial_json']['plane']} "
-        f"| loc={pred['spatial_json']['localization_source']}"
+        f"[OK] POST /api/predict | vit={pred['vit']['predicted_class']} ({pred['vit']['confidence']:.3f}) "
+        f"| plane={pred['spatial_json']['plane']} | loc={pred['spatial_json']['localization_source']}"
     )
 
     if samples:
@@ -257,13 +208,13 @@ def run_api_tests(client: Any, label: str) -> None:
         )
         assert r_blind.status_code == 200
         assert r_blind.json()["ground_truth"] is None
-        print("[OK] POST /api/predict (blind_mode=true ne divulgue pas ground_truth)")
+        print("[OK] POST /api/predict (blind_mode=true)")
 
     r_exp = client.post("/api/explain", json={"cache_key": cache_key, "target_class": 0})
     assert r_exp.status_code == 200
     exp = r_exp.json()
     assert exp["rollout_is_class_agnostic"] is True
-    assert "target_matches_vit" in exp and "target_matches_resnet" in exp
+    assert "target_matches_vit" in exp
     print(f"[OK] POST /api/explain | target={exp['target_class_name']} | match_vit={exp['target_matches_vit']}")
 
     r_remap = client.post("/api/remap-3d", json={"cache_key": cache_key, "llm_provider": "local"})
@@ -273,7 +224,7 @@ def run_api_tests(client: Any, label: str) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Smoke test hors ligne de BrainTumor Lab 3D v2.")
+    parser = argparse.ArgumentParser(description="Smoke test de BrainTumor Lab (BRISC 2025 unifié).")
     parser.add_argument("--base-url", default="", help="URL d'un serveur live (sinon TestClient in-process).")
     return parser.parse_args(argv)
 

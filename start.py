@@ -52,7 +52,12 @@ def _check_python_prerequisites() -> list[str]:
 
 
 def _check_brisc_missing() -> list[str]:
-    required = ("plane_resnet50_best.pt", "tumor_unet_best.pt", "brisc_metrics.json")
+    required = (
+        "tumor_vit_base_best.pt",
+        "plane_resnet50_best.pt",
+        "tumor_unet_best.pt",
+        "brisc_unified_metrics.json",
+    )
     return [
         name
         for name in required
@@ -148,12 +153,11 @@ def ensure_frontend_built(install_frontend: bool, rebuild: bool) -> None:
 
 def print_startup_summary(host: str, port: int) -> None:
     items = [
-        ("ViT-Base (4 classes)", ARTIFACTS_DIR / "vit_base_best.pt", True),
-        ("ResNet50 (4 classes)", ARTIFACTS_DIR / "resnet50_best.pt", True),
-        ("BRISC plane_resnet50", ARTIFACTS_DIR / "plane_resnet50_best.pt", False),
-        ("BRISC tumor_unet", ARTIFACTS_DIR / "tumor_unet_best.pt", False),
-        ("BRISC metrics JSON", ARTIFACTS_DIR / "brisc_metrics.json", False),
-        ("Maillage 3D Blender", ARTIFACTS_DIR / "human_brain.glb", False),
+        ("ViT-Base principal (4 cls)", ARTIFACTS_DIR / "tumor_vit_base_best.pt", True),
+        ("Ajout plane_resnet50", ARTIFACTS_DIR / "plane_resnet50_best.pt", False),
+        ("Ajout tumor_unet (seg.)", ARTIFACTS_DIR / "tumor_unet_best.pt", False),
+        ("BRISC unified metrics", ARTIFACTS_DIR / "brisc_unified_metrics.json", False),
+        ("Ajout maillage 3D Blender", ARTIFACTS_DIR / "human_brain.glb", False),
         ("Galerie test (optionnel)", ARTIFACTS_DIR / "demo_samples" / "manifest.json", False),
     ]
     print("\n" + "=" * 72)

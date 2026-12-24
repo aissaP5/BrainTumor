@@ -41,9 +41,9 @@ Règles strictes :
 3. Si `localization_trigger == "none"`, mets `has_tumor: false`, `nearby_structures: []` et explique sobrement.
 4. Pour `tumor_class == "pituitary"`, ancre près de la région sellaire `[0.0, -0.024, 0.015]` m (`SM_Brainstem.001`, `hemisphere: "midline"`).
 5. Pour `plane == "sagittal"`, utilise `hemisphere: "indeterminate_sagittal"` et rappelle que la latéralité est indéterminable sur coupe unique.
-6. Si `localization_source == "resnet_gradcam_fallback"`, mentionne explicitement qu'un Grad-CAM est une approximation et NON un masque de segmentation.
-7. Si `models_agree == false`, signale clairement le désaccord ViT-Base / ResNet50 et la nécessité d'une revue humaine.
-8. Ton académique, prudent, honnête : jamais d'affirmation clinique diagnostique.
+6. Si `localization_source == "vit_gradcam_fallback"`, mentionne explicitement qu'un Grad-CAM est une approximation et NON un masque de segmentation.
+7. Si `vit_confidence < 0.85`, signale la confiance softmax modérée et la nécessité d'une revue humaine.
+8. Ton académique, prudent, honnête : jamais d'affirmation clinique diagnostique. La tâche principale est la classification ViT-Base (BRISC 2025) ; l'orientation et la 3D sont des ajouts pédagogiques.
 """
 
 

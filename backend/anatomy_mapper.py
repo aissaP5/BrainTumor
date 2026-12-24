@@ -181,12 +181,8 @@ def estimate_radius_from_area(mask_area_pct_of_crop: float, tumor_class: Diagnos
 
 
 def _select_active_tumor_class(spatial: SpatialJSON) -> DiagnosticClass:
-    """Détermine la classe tumorale retenue pour la projection lorsqu'au moins un modèle détecte une lésion."""
-    if spatial.tumor_class != "notumor":
-        return spatial.tumor_class
-    if spatial.resnet_class != "notumor":
-        return spatial.resnet_class
-    return "notumor"
+    """Retourne la classe prédite par le classificateur principal ViT-Base."""
+    return spatial.tumor_class
 
 
 def _compute_projection_quality(
@@ -197,9 +193,9 @@ def _compute_projection_quality(
         return "none"
     if not spatial.plane_available or spatial.plane == "unknown":
         return "uncertain_anchor"
-    if spatial.localization_source in ("unet_0.50", "unet_0.20") and spatial.models_agree:
+    if spatial.localization_source in ("unet_0.50", "unet_0.20"):
         return "unet_estimated"
-    if spatial.localization_source == "resnet_gradcam_fallback":
+    if spatial.localization_source == "vit_gradcam_fallback":
         return "gradcam_approx"
     return "uncertain_anchor"
 
@@ -579,16 +575,16 @@ def _build_uncertainty_note(spatial: SpatialJSON) -> str:
             "Latéralité gauche/droite indéterminable en sagittal unique et orientation "
             "antéro-postérieure dépendante du sens d'acquisition."
         )
-    if spatial.localization_source == "resnet_gradcam_fallback":
+    if spatial.localization_source == "vit_gradcam_fallback":
         notes.append(
-            "Localisation approximative issue du repli Grad-CAM ResNet50 "
+            "Localisation approximative issue du repli Token Grad-CAM ViT-Base "
             "(un Grad-CAM n'est pas un masque de segmentation)."
         )
     elif spatial.localization_source == "none" and spatial.localization_trigger != "none":
         notes.append("Aucun masque tumoral fiable extrait : marqueur 3D purement indicatif.")
-    if not spatial.models_agree:
+    if spatial.vit_confidence < 0.85:
         notes.append(
-            "Désaccord entre ViT-Base et ResNet50 : revue humaine experte indispensable."
+            "Confiance softmax modérée (< 85 %) : revue humaine recommandée."
         )
     return " ".join(notes)[:600]
 
@@ -597,18 +593,17 @@ def map_spatial_to_3d_local(
     spatial: SpatialJSON,
     fallback_reason: str | None = None,
 ) -> AnatomyAnnotation3D:
-    """Cartographie déterministe hors ligne faisant autorité sur la géométrie 3D."""
+    """Cartographie déterministe hors ligne faisant autorité sur la géométrie 3D (ajout optionnel)."""
     active_class = _select_active_tumor_class(spatial)
     plane = spatial.plane
     plane_fr = PLANE_LABELS_FR.get(plane, plane)
     class_fr = CLASS_LABELS_FR.get(active_class, active_class)
 
-    # Aucune tumeur détectée par aucun des deux modèles
     if active_class == "notumor":
         summary = (
-            f"Sur cette coupe ({plane_fr.lower()}), les deux architectures ViT-Base "
-            f"({spatial.vit_confidence * 100:.1f} %) et ResNet50 ({spatial.resnet_confidence * 100:.1f} %) "
-            "concordent sur l'absence de masse détectée. Aucun marqueur tumoral 3D n'est affiché."
+            f"Sur cette coupe ({plane_fr.lower()}), le modèle principal ViT-Base (BRISC 2025) "
+            f"classe l'examen comme sain ({spatial.vit_confidence * 100:.1f} %). "
+            "Aucun marqueur tumoral 3D n'est affiché."
         )
         return AnatomyAnnotation3D(
             has_tumor=False,
@@ -699,16 +694,9 @@ def map_spatial_to_3d_local(
     loc_label = {
         "unet_0.50": "segmentation U-Net (seuil 0,50)",
         "unet_0.20": "segmentation U-Net élargie (seuil 0,20)",
-        "resnet_gradcam_fallback": "repli Grad-CAM ResNet50 (approximatif, ≠ segmentation)",
+        "vit_gradcam_fallback": "repli Token Grad-CAM ViT-Base (approximatif, ≠ segmentation)",
         "none": "absence de masque tumoral fiable",
     }[spatial.localization_source]
-
-    trigger_note = {
-        "both_tumor": "les deux modèles prédisent une lésion tumorale",
-        "vit_only": f"seul ViT-Base prédit une lésion ({CLASS_LABELS_FR[spatial.tumor_class]}) ; ResNet50 classe Sain",
-        "resnet_only": f"seul ResNet50 prédit une lésion ({CLASS_LABELS_FR[spatial.resnet_class]}) ; ViT-Base classe Sain",
-        "none": "",
-    }[spatial.localization_trigger]
 
     plane_text = (
         f"coupe {plane_fr.lower()} (confiance {spatial.plane_confidence * 100:.1f} %)"
@@ -717,11 +705,10 @@ def map_spatial_to_3d_local(
     )
 
     summary = (
-        f"Sur cette {plane_text}, le profil retenu pour l'inspection est compatible avec un "
-        f"{class_fr.lower()} ({trigger_note}). "
-        f"Source spatiale : {loc_label} ({spatial.mask_area_pct_of_crop:.2f} % de la zone recadrée), "
-        f"projection pédagogique « {primary_region} » (rayon estimé {radius * 1000:.1f} mm). "
-        "Représentation strictement académique, non diagnostique."
+        f"Classification principale : {class_fr} ({spatial.vit_confidence * 100:.1f} %, ViT-Base BRISC 2025). "
+        f"Ajout orientation & 3D sur {plane_text} : source spatiale {loc_label} "
+        f"({spatial.mask_area_pct_of_crop:.2f} % de l'image), projection pédagogique « {primary_region} » "
+        f"(rayon estimé {radius * 1000:.1f} mm). Représentation strictement académique, non diagnostique."
     )
 
     return AnatomyAnnotation3D(
@@ -794,14 +781,14 @@ def validate_and_clamp_annotation(
         uncertainty_note = f"{uncertainty_note} {_build_uncertainty_note(spatial)}"
     elif spatial.plane == "sagittal" and "sagittal" not in uncertainty_note.lower():
         uncertainty_note = f"{uncertainty_note} {_build_uncertainty_note(spatial)}"
-    if spatial.localization_source == "resnet_gradcam_fallback" and "grad-cam" not in uncertainty_note.lower():
+    if spatial.localization_source == "vit_gradcam_fallback" and "grad-cam" not in uncertainty_note.lower():
         uncertainty_note = (
-            f"{uncertainty_note} Localisation issue du repli Grad-CAM ResNet50 "
+            f"{uncertainty_note} Localisation issue du repli Token Grad-CAM ViT-Base "
             "(≠ masque de segmentation)."
         )
-    if not spatial.models_agree and "désaccord" not in uncertainty_note.lower():
+    if spatial.vit_confidence < 0.85 and "confiance" not in uncertainty_note.lower():
         uncertainty_note = (
-            f"{uncertainty_note} Désaccord ViT-Base / ResNet50 : revue humaine recommandée."
+            f"{uncertainty_note} Confiance softmax modérée : revue humaine recommandée."
         )
 
     primary_region = base.primary_region

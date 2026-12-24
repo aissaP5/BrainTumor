@@ -1,0 +1,71 @@
+{
+  "dataset": "briscdataset/brisc2025",
+  "audit": {
+    "cls": {
+      "raw": 6000,
+      "clean": 5950,
+      "exact_dups_removed": 50,
+      "cross_split_groups_in_raw": 414,
+      "train_size": 4160,
+      "val_size": 909,
+      "test_size": 881
+    },
+    "seg": {
+      "raw": 4793,
+      "clean": 4753,
+      "exact_dups_removed": 40,
+      "cross_split_groups_in_raw": 398,
+      "train_size": 3285,
+      "val_size": 696,
+      "test_size": 772
+    }
+  },
+  "tumor_vit_base_2phase": {
+    "model": "vit_base_patch16_224",
+    "params_m": 85.802,
+    "best_epoch": 10,
+    "val_macro_f1": 0.98857,
+    "test_accuracy": 0.98751,
+    "test_balanced_acc": 0.98882,
+    "test_macro_f1": 0.98841,
+    "test_roc_auc_ovr": 0.99843,
+    "glioma_recall": 0.98618,
+    "glioma_precision": 0.98618,
+    "glioma_f1": 0.98618,
+    "binary_tumor_auc": 1.0,
+    "binary_tumor_ap": 1.0,
+    "sensitivity_t050": 1.0,
+    "specificity_t050": 1.0,
+    "fn_tumor_t050": 0,
+    "calibrated_threshold": 0.78567,
+    "sensitivity_calibrated": 0.99574,
+    "specificity_calibrated": 1.0,
+    "fn_tumor_calibrated": 3,
+    "train_minutes": 10.47,
+    "latency_ms_per_img_tta": 7.42
+  },
+  "plane_resnet50_2phase": {
+    "model": "resnet50",
+    "params_m": 23.514,
+    "best_epoch": 6,
+    "val_macro_f1": 0.98638,
+    "test_accuracy": 0.99773,
+    "test_balanced_acc": 0.9979,
+    "test_macro_f1": 0.99775,
+    "test_roc_auc_ovr": 0.99999,
+    "aspect_vertical_accuracy": 0.99886,
+    "aspect_vertical_f1": 0.99912,
+    "aspect_vertical_auc": 0.99999,
+    "train_minutes": 4.46,
+    "latency_ms_per_img": 4.72
+  },
+  "tumor_unet_2phase": {
+    "arch": "smp.Unet",
+    "encoder": "resnet34",
+    "best_epoch": 19,
+    "val_dice": 0.84226,
+    "test_dice": 0.84836,
+    "test_iou": 0.77442,
+    "train_minutes": 11.49
+  }
+}

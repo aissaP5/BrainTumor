@@ -1,61 +1,57 @@
 {
-  "version": 1,
-  "note": "Manifeste centralisé des artefacts locaux. Ne jamais inventer d'URL ni de SHA-256.",
+  "manifest_version": 2,
+  "updated_at": "2026-12-23",
+  "notes": "Suite unifiée BRISC 2025 (tumor_vit_base_best.pt + plane_resnet50_best.pt + tumor_unet_best.pt) — remplace intégralement les anciens modèles. Aucune URL ni empreinte inventée.",
   "artifacts": {
-    "vit_base_best.pt": {
-      "role": "diagnostic_classifier",
-      "architecture": "vit_base_patch16_224 (4 classes, pretrained=False)",
+    "tumor_vit_base_best.pt": {
+      "role": "diagnostic_primary_vit_base",
       "required": true,
-      "source_url": null,
-      "expected_size_bytes": 343266883,
-      "expected_sha256": "ac49e178883c318927db3329ce21c1107fb5754b0402f0bd7d05451c2b945721",
-      "sha256_verified_locally": true
-    },
-    "resnet50_best.pt": {
-      "role": "diagnostic_classifier",
-      "architecture": "resnet50 (4 classes, pretrained=False)",
-      "required": true,
-      "source_url": null,
-      "expected_size_bytes": 94387363,
-      "expected_sha256": "486098ffd1305cc32305793800c024a4dbeee70243c863dab5578677d3b316b1",
-      "sha256_verified_locally": true
+      "source_url": "https://drive.google.com/drive/folders/1doZMnb3Ln1p7pp0BupwabM8NDnCsjzAO?usp=drive_link",
+      "architecture": "timm vit_base_patch16_224 (4 classes : glioma, meningioma, pituitary, notumor)",
+      "expected_size_bytes": 343267831,
+      "expected_sha256": "cd2c232048e384f98e34e3552ab68ca6e5ae8169a6b541427ca2a86849f8066e",
+      "sha256_verified_locally": true,
+      "status_note": "Modèle principal de classification (suite unifiée BRISC 2025), validé avec weights_only=True."
     },
     "plane_resnet50_best.pt": {
-      "role": "brisc_plane_classifier",
-      "architecture": "resnet50 (3 classes: axial/coronal/sagittal, pretrained=False)",
+      "role": "brisc_plane_orientation_addon",
       "required": false,
-      "source_url": "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd",
-      "expected_size_bytes": 94381511,
-      "expected_sha256": "f8893c553459a3a1425e9ef4b983131f110d9d0dffcc6448de3bf93d21338dd0",
+      "source_url": "https://drive.google.com/drive/folders/1doZMnb3Ln1p7pp0BupwabM8NDnCsjzAO?usp=drive_link",
+      "architecture": "timm resnet50 (3 classes : axial, coronal, sagittal)",
+      "expected_size_bytes": 94381127,
+      "expected_sha256": "a030a7841d1138589c597809e0ef5a94e0ff2d6c7552e2d1f8d21d2e2b1dd2b8",
       "sha256_verified_locally": true,
-      "status_note": "Téléchargé depuis Google Drive et validé localement (weights_only=True)."
+      "status_note": "Ajout optionnel d'orientation du plan IRM (suite unifiée BRISC 2025), validé avec weights_only=True."
     },
     "tumor_unet_best.pt": {
-      "role": "brisc_tumor_segmentation",
-      "architecture": "U-Net encoder resnet34 (1 classe binaire, encoder_weights=None)",
+      "role": "brisc_segmentation_addon",
       "required": false,
-      "source_url": "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd",
-      "expected_size_bytes": 97921907,
-      "expected_sha256": "64b5e61e3a6714d6da95eecb2ef105f4eedef5fbd2d2dffc11c894d89683e5a7",
+      "source_url": "https://drive.google.com/drive/folders/1doZMnb3Ln1p7pp0BupwabM8NDnCsjzAO?usp=drive_link",
+      "architecture": "segmentation_models_pytorch Unet (encoder resnet34, 1 sortie binaire)",
+      "expected_size_bytes": 97921651,
+      "expected_sha256": "ff87e029e0c8671a8f3673b64899c95770a8b0ba83189e2136f1e2fb8fcb7cf0",
       "sha256_verified_locally": true,
-      "status_note": "Téléchargé depuis Google Drive et validé localement (weights_only=True)."
+      "status_note": "Ajout optionnel de segmentation tumorale 2D (suite unifiée BRISC 2025), validé avec weights_only=True."
     },
-    "brisc_metrics.json": {
-      "role": "brisc_metrics",
+    "brisc_unified_metrics.json": {
+      "role": "brisc_unified_metrics",
       "required": false,
-      "source_url": "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd",
-      "expected_size_bytes": 886,
-      "expected_sha256": "c61497bea0b260972f50058ea419aa24ff43680c45575dc12b10216264901d50",
+      "source_url": "https://drive.google.com/drive/folders/1doZMnb3Ln1p7pp0BupwabM8NDnCsjzAO?usp=drive_link",
+      "architecture": null,
+      "expected_size_bytes": 1806,
+      "expected_sha256": "65b6470397a71bb1f9d729a3efd2c92ebcf73e9be9fb040edf02a14fdf14c168",
       "sha256_verified_locally": true,
-      "status_note": "Téléchargé depuis Google Drive et validé localement (weights_only=True)."
+      "status_note": "Métriques d'entraînement/test de la suite unifiée BRISC 2025."
     },
     "human_brain.glb": {
-      "role": "anatomy_mesh_3d",
+      "role": "anatomical_mesh_3d_addon",
       "required": false,
       "source_url": null,
+      "architecture": "glTF binary (10 nœuds nommés Blender)",
       "expected_size_bytes": 8896400,
       "expected_sha256": "928c5571ed8f5e4d5b244a06df8b89aa19f69c7be24f471f5ac3c256b28033b7",
-      "sha256_verified_locally": true
+      "sha256_verified_locally": true,
+      "status_note": "Maillage 3D pédagogique optionnel vérifié localement."
     }
   }
 }

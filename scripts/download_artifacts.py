@@ -30,22 +30,25 @@ except ImportError:
     load_dotenv = None  # type: ignore[assignment]
 
 DEFAULT_DRIVE_URL = (
-    "https://drive.google.com/drive/folders/1LK_B-HJEigWAZLFP0zpCRSG2JGWFkEvd"
+    "https://drive.google.com/drive/folders/1doZMnb3Ln1p7pp0BupwabM8NDnCsjzAO?usp=drive_link"
 )
 CORE_CHECKPOINTS: tuple[str, ...] = (
+    "tumor_vit_base_best.pt",
     "plane_resnet50_best.pt",
     "tumor_unet_best.pt",
 )
-CORE_JSON: tuple[str, ...] = ("brisc_metrics.json",)
+CORE_JSON: tuple[str, ...] = ("brisc_unified_metrics.json",)
 CORE_FILES: tuple[str, ...] = CORE_CHECKPOINTS + CORE_JSON
 KNOWN_META_FILES: tuple[str, ...] = (
     "brisc_cls_split_clean.csv",
     "brisc_seg_split_clean.csv",
+    "history_tumor_vit_base.csv",
     "history_plane_resnet50.csv",
     "history_unet_seg.csv",
-    "01_courbes_plane_resnet50.png",
-    "02_courbes_unet_seg.png",
-    "03_verification_4samples.png",
+    "01_courbes_tumor_vit_base.png",
+    "02_courbes_plane_resnet50.png",
+    "03_courbes_unet_seg.png",
+    "04_verification_unified.png",
 )
 
 ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"

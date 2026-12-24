@@ -1,4 +1,4 @@
-"""Contrats Pydantic v2 stricts partagés entre l'API, le ML et les services LLM."""
+"""Contrats Pydantic v2 stricts pour la suite unifiée BRISC 2025 (ViT-Base principal)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.config import TUMOR_RADIUS_MAX, TUMOR_RADIUS_MIN
 
-DiagnosticClass = Literal["glioma", "meningioma", "notumor", "pituitary"]
+DiagnosticClass = Literal["glioma", "meningioma", "pituitary", "notumor"]
 PlaneClass = Literal["axial", "coronal", "sagittal", "unknown"]
 AspectOrientation = Literal["horizontal", "vertical", "unknown"]
-LocalizationSource = Literal["unet_0.50", "unet_0.20", "resnet_gradcam_fallback", "none"]
-LocalizationTrigger = Literal["both_tumor", "vit_only", "resnet_only", "none"]
+LocalizationSource = Literal["unet_0.50", "unet_0.20", "vit_gradcam_fallback", "none"]
+LocalizationTrigger = Literal["tumor_predicted", "none"]
 Hemisphere = Literal["right", "left", "midline", "indeterminate_sagittal", "unknown"]
 LLMProvider = Literal["groq", "gemini", "local"]
 LLMSource = Literal["groq", "gemini", "local_fallback"]
@@ -47,15 +47,12 @@ class AnatomicalHints(BaseModel):
 
 
 class SpatialJSON(BaseModel):
-    """Charge JSON compacte transmise au LLM (aucune image brute envoyée)."""
+    """Charge JSON compacte (aucune image brute envoyée aux LLM)."""
 
     model_config = ConfigDict(extra="ignore")
 
     tumor_class: DiagnosticClass
     vit_confidence: float = Field(ge=0.0, le=1.0)
-    resnet_class: DiagnosticClass
-    resnet_confidence: float = Field(ge=0.0, le=1.0)
-    models_agree: bool
     plane: PlaneClass
     plane_available: bool = True
     plane_confidence: float = Field(ge=0.0, le=1.0)
@@ -65,7 +62,7 @@ class SpatialJSON(BaseModel):
     tumor_detected_in_mask: bool
     localization_trigger: LocalizationTrigger = "none"
     localization_reliable: bool = False
-    fallback_model_source: Literal["resnet50"] | None = None
+    fallback_model_source: Literal["vit_base"] | None = None
     fallback_target_class: DiagnosticClass | None = None
     centroid_xy_norm: list[float] | None = None
     bbox_xyxy_norm: list[float] | None = None
@@ -139,8 +136,7 @@ class ModelPred(BaseModel):
 
 
 class ModelsLoaded(BaseModel):
-    vit_base: bool
-    resnet50: bool
+    tumor_vit_base: bool
     plane_resnet50: bool
     tumor_unet: bool
 
@@ -152,7 +148,6 @@ class LLMProvidersConfigured(BaseModel):
 
 class CalibratedThresholds(BaseModel):
     standard: float
-    resnet: float
     vit: float
     validated_on_val_split: bool = False
     provenance_note: str = ""
@@ -175,6 +170,7 @@ class SampleItem(BaseModel):
     filename: str
     category: str | None = None
     ground_truth: DiagnosticClass | None = None
+    plane_code: str | None = None
     thumbnail_url: str
 
 
@@ -197,11 +193,9 @@ class PredictResponse(BaseModel):
     ground_truth: DiagnosticClass | None = None
     cropped_image_b64: str
     unet_mask_b64: str | None = None
-    agreement: bool
     needs_review: bool
     review_reasons: list[str] = Field(default_factory=list)
     vit: ModelPred
-    resnet: ModelPred
     spatial_json: SpatialJSON
     annotation_3d: AnatomyAnnotation3D
 
@@ -224,10 +218,7 @@ class ExplainResponse(BaseModel):
     target_class_index: int = Field(ge=0, le=3)
     target_class_name: DiagnosticClass
     vit_predicted_class: DiagnosticClass
-    resnet_predicted_class: DiagnosticClass
     target_matches_vit: bool = True
-    target_matches_resnet: bool = True
-    resnet_gradcam_b64: str | None = None
     vit_gradcam_b64: str | None = None
     vit_attention_rollout_b64: str | None = None
     rollout_is_class_agnostic: bool = True
